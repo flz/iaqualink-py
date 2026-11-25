@@ -22,6 +22,7 @@ from iaqualink.device import (
     AqualinkSensor,
     AqualinkSwitch,
 )
+from iaqualink.enums import AqualinkHvacAction, AqualinkHvacMode
 from iaqualink.system import SystemStatus, UnsupportedSystem
 from iaqualink.systems.iaqua.device import IaquaIclLight
 
@@ -303,8 +304,10 @@ def make_climate(
     temperature_unit: str = "F",
     min_temp: int = 40,
     max_temp: int = 104,
-    current_temperature: str | None = None,
-    target_temperature: str | None = None,
+    current_temperature: float | None = None,
+    target_temperature: float | None = None,
+    hvac_mode: AqualinkHvacMode | None = None,
+    hvac_action: AqualinkHvacAction | None = None,
 ) -> AqualinkClimate:
     m = create_autospec(AqualinkClimate, instance=True)
     m.label = m.name = label
@@ -315,4 +318,8 @@ def make_climate(
     m.max_temp = max_temp
     m.current_temperature = current_temperature
     m.target_temperature = target_temperature
+    if hvac_mode is None:
+        hvac_mode = AqualinkHvacMode.HEAT if is_on else AqualinkHvacMode.OFF
+    m.hvac_mode = hvac_mode
+    m.hvac_action = hvac_action
     return m

@@ -19,6 +19,7 @@ from iaqualink.systems.tcx.enums import (
     SolarStatus,
     WaterStatus,
 )
+from iaqualink.utils.temperature import parse_temperature
 
 if TYPE_CHECKING:
     from iaqualink.systems.tcx.system import TcxSystem
@@ -735,17 +736,19 @@ class TcxClimate(TcxDevice, AqualinkClimate):
         return self.system.temp_unit
 
     @property
-    def current_temperature(self) -> str | None:
+    def current_temperature(self) -> float | None:
         water = self.system.devices.get("water")
         if water is None or not isinstance(water, TcxWaterSensor):
             return None
-        v = water.value
-        return v if v else None
+        return parse_temperature(water.value)
 
     @property
-    def target_temperature(self) -> str | None:
+    def target_temperature(self) -> float | None:
         raw = self.data.get("waterTempSet")
-        return _wire_temp_to_display(raw) if raw is not None else None
+        return float(_wire_temp_to_display(raw)) if raw is not None else None
+
+    # hvac_action stays None: lvh1.en reports heater activity, but whether
+    # lvh1 tracks TspBdy0.heatEnabled hasn't been confirmed on hardware.
 
     @property
     def min_temp(self) -> int:

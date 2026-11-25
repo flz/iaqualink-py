@@ -535,11 +535,11 @@ class TestIaquaClimate:
 
     def test_current_temperature(self) -> None:
         *_, sut = _make_climate()
-        assert sut.current_temperature == "65"
+        assert sut.current_temperature == 65.0
 
     def test_target_temperature(self) -> None:
         *_, sut = _make_climate()
-        assert sut.target_temperature == "86"
+        assert sut.target_temperature == 86.0
 
     async def test_turn_on_url(
         self, respx_mock: respx.router.MockRouter

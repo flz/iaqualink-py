@@ -13,6 +13,7 @@ from iaqualink.device import (
     AqualinkSensor,
     AqualinkSwitch,
 )
+from iaqualink.enums import AqualinkHvacAction, AqualinkHvacMode
 from iaqualink.system import AqualinkSystem, SystemStatus
 
 __all__ = [
@@ -32,4 +33,7 @@ __all__ = [
     "AqualinkSelect",
     "AqualinkSensor",
     "AqualinkSwitch",
+    # Enums
+    "AqualinkHvacAction",
+    "AqualinkHvacMode",
 ]

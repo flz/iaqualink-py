@@ -84,6 +84,24 @@ stubs for optional overrides that concrete classes implement only when the featu
 Template methods (e.g. `set_temperature`, `set_value`) validate arguments and delegate to
 private `_set_*` methods that concrete classes implement.
 
+#### Devices vs climate composition
+
+Devices mirror what the system actually exposes: one device per wire-level control
+or reported value (a heater toggle, a heat-pump mode command, a status field).
+`AqualinkClimate` is a convenience on top — it may compose and overlap with those
+devices, but never replaces them. A system's climate entity:
+
+- reads sibling devices rather than keeping its own copy of their fields (e.g.
+  `IaquaClimate` over `{type}_heater`/`{type}_set_point`/`heatpump`, `HpmHeatPump`
+  over `cooling_priority`/`status`);
+- writes through those devices' own methods where one exists, so guards and
+  write paths are shared;
+- only owns the fields that belong to it on the wire (e.g. `hp_0.state`/`tsp`, exo's
+  `heating.enabled`/`sp`).
+
+Consumers should be able to use the climate entity without knowing any of this —
+everything they need is on `AqualinkClimate` itself.
+
 ### 4. Utilities
 
 **Location:** `src/iaqualink/utils/crypto.py`

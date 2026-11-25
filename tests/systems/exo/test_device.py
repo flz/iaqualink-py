@@ -6,6 +6,8 @@ from typing import Any, cast
 import pytest
 import respx.router
 
+from iaqualink.device import AqualinkBinarySensor
+from iaqualink.enums import AqualinkHvacAction, AqualinkHvacMode
 from iaqualink.exception import AqualinkInvalidParameterException
 from iaqualink.systems.exo.device import (
     EXO_TEMP_CELSIUS_HIGH,
@@ -200,6 +202,18 @@ class TestExoHeater:
         sut = ExoDevice.from_data(make_system(), _HEATER_DATA)
         assert sut.state == "1"
 
+    def test_is_binary_sensor(self) -> None:
+        sut = ExoDevice.from_data(make_system(), _HEATER_DATA)
+        assert isinstance(sut, AqualinkBinarySensor)
+        assert sut.is_on is True
+        assert sut.device_class == "running"
+
+    def test_is_off(self) -> None:
+        data: dict[str, Any] = {**_HEATER_DATA, "state": 0}
+        sut = ExoDevice.from_data(make_system(), data)
+        assert isinstance(sut, AqualinkBinarySensor)
+        assert sut.is_on is False
+
 
 def _make_exo_climate():
     """Return (system, sut) for ExoClimate tests."""
@@ -242,11 +256,11 @@ class TestExoClimate:
 
     def test_property_current_temperature(self) -> None:
         _, sut = _make_exo_climate()
-        assert sut.current_temperature == "16"
+        assert sut.current_temperature == 16.0
 
     def test_property_target_temperature(self) -> None:
         _, sut = _make_exo_climate()
-        assert sut.target_temperature == "20"
+        assert sut.target_temperature == 20.0
 
     async def test_turn_on_payload(
         self, respx_mock: respx.router.MockRouter
@@ -289,3 +303,27 @@ class TestExoClimate:
         _, sut = _make_exo_climate()
         with pytest.raises(AqualinkInvalidParameterException):
             await sut.set_temperature(41)
+
+
+class TestExoClimateHvac:
+    @pytest.mark.parametrize(
+        ("enabled", "state", "mode", "action"),
+        [
+            (0, 0, AqualinkHvacMode.OFF, AqualinkHvacAction.OFF),
+            (0, 1, AqualinkHvacMode.OFF, AqualinkHvacAction.OFF),
+            (1, 0, AqualinkHvacMode.HEAT, AqualinkHvacAction.IDLE),
+            (1, 1, AqualinkHvacMode.HEAT, AqualinkHvacAction.HEATING),
+        ],
+    )
+    def test_mode_and_action(
+        self,
+        enabled: int,
+        state: int,
+        mode: AqualinkHvacMode,
+        action: AqualinkHvacAction,
+    ) -> None:
+        _, sut = _make_exo_climate()
+        sut.data.update({"enabled": enabled, "state": state})
+        assert sut.hvac_modes == [AqualinkHvacMode.OFF, AqualinkHvacMode.HEAT]
+        assert sut.hvac_mode is mode
+        assert sut.hvac_action is action

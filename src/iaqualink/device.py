@@ -19,7 +19,11 @@ from abc import ABC, abstractmethod
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
-from iaqualink.enums import AqualinkRobotActivity
+from iaqualink.enums import (
+    AqualinkHvacAction,
+    AqualinkHvacMode,
+    AqualinkRobotActivity,
+)
 from iaqualink.exception import (
     AqualinkInvalidParameterException,
     AqualinkOperationNotSupportedException,
@@ -291,13 +295,13 @@ class AqualinkClimate(AqualinkDevice):
 
     @property
     @abstractmethod
-    def current_temperature(self) -> str | None:
+    def current_temperature(self) -> float | None:
         """Current measured temperature, or None if unavailable."""
 
     @property
     @abstractmethod
-    def target_temperature(self) -> str | None:
-        """Desired set-point temperature, or None if unavailable."""
+    def target_temperature(self) -> float | None:
+        """Set point for the current hvac_mode, or None if unavailable."""
 
     @property
     @abstractmethod
@@ -313,7 +317,51 @@ class AqualinkClimate(AqualinkDevice):
     async def _set_temperature(self, temperature: int) -> None:
         """Send the validated temperature to the device."""
 
+    # ── Optional overrides ───────────────────────────────────────────────────
+
+    @property
+    def target_temperature_step(self) -> float:
+        """Granularity of the set point; set_temperature takes whole degrees."""
+        return 1.0
+
+    @property
+    def hvac_modes(self) -> list[AqualinkHvacMode]:
+        """Modes this device can be put in. Must include the current mode."""
+        return [AqualinkHvacMode.OFF, AqualinkHvacMode.HEAT]
+
+    @property
+    def hvac_mode(self) -> AqualinkHvacMode:
+        """Current operating mode."""
+        return AqualinkHvacMode.HEAT if self.is_on else AqualinkHvacMode.OFF
+
+    @property
+    def hvac_action(self) -> AqualinkHvacAction | None:
+        """What the device is doing right now, or None if not reported."""
+        return None
+
+    async def _set_hvac_mode(self, hvac_mode: AqualinkHvacMode) -> None:
+        """Apply a validated mode. Override when hvac_modes goes beyond OFF/HEAT."""
+        if hvac_mode is AqualinkHvacMode.OFF:
+            await self.turn_off()
+        elif hvac_mode is AqualinkHvacMode.HEAT:
+            await self.turn_on()
+        else:
+            raise NotImplementedError
+
     # ── Template (do not override) ───────────────────────────────────────────
+
+    async def set_hvac_mode(self, hvac_mode: AqualinkHvacMode | str) -> None:
+        """Switch to one of hvac_modes."""
+        try:
+            mode = AqualinkHvacMode(hvac_mode)
+        except ValueError:
+            mode = None
+        if mode is None or mode not in self.hvac_modes:
+            valid = ", ".join(self.hvac_modes)
+            raise AqualinkInvalidParameterException(
+                f"{hvac_mode!r} isn't a valid hvac mode ({valid})."
+            )
+        await self._set_hvac_mode(mode)
 
     async def set_temperature(self, temperature: int) -> None:
         """Set the target temperature."""

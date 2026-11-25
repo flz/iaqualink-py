@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from iaqualink.enums import AqualinkHvacMode
 from iaqualink.exception import (
     AqualinkInvalidParameterException,
     AqualinkOperationNotSupportedException,
@@ -414,14 +415,14 @@ class TestTcxClimateTemperatureScaling:
     def test_target_temperature_scales_wire_value(self) -> None:
         data: dict[str, Any] = {"name": "TspBdy0", "waterTempSet": 283}
         sut = TcxClimate(make_system(), data)
-        assert sut.target_temperature == "28.3"
+        assert sut.target_temperature == 28.3
 
     def test_current_temperature_scales_via_water_sensor(self) -> None:
         system = make_system()
         water_data: dict[str, Any] = {"name": "water", "value": 283, "us": 1}
         system.devices["water"] = TcxWaterSensor(system, water_data)
         sut = TcxClimate(system, {"name": "TspBdy0"})
-        assert sut.current_temperature == "28.3"
+        assert sut.current_temperature == 28.3
 
 
 class TestTcxClimateBounds:
@@ -1161,3 +1162,18 @@ class TestTcxFromDataDispatchLvh1:
         data: dict[str, Any] = {"name": "lvh1_enable", "app": "HEAT"}
         sut = TcxDevice.from_data(make_system(), data)
         assert isinstance(sut, TcxHeaterEnableSwitch)
+
+
+class TestTcxClimateHvac:
+    def test_mode_follows_heat_enabled(self) -> None:
+        data: dict[str, Any] = {"name": "TspBdy0", "heatEnabled": True}
+        sut = TcxClimate(make_system(), data)
+        assert sut.hvac_mode is AqualinkHvacMode.HEAT
+        data["heatEnabled"] = False
+        assert sut.hvac_mode is AqualinkHvacMode.OFF
+
+    def test_action_unreported(self) -> None:
+        # lvh1 vs TspBdy0 linkage unconfirmed; see TcxClimate.
+        data: dict[str, Any] = {"name": "TspBdy0", "heatEnabled": True}
+        sut = TcxClimate(make_system(), data)
+        assert sut.hvac_action is None

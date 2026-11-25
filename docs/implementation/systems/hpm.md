@@ -109,12 +109,22 @@ rather than inventing a new base device type, per the "only add a new base devic
 when meaningfully different" guidance in
 [Adding a New Base Device Type](../../contributing/new-device-type.md).
 
-### `status` exposed as a separate diagnostic sensor, not folded into the Climate entity
+### hvac mode/action from `state`, `cl` and `status`
 
-`AqualinkClimate` only has `is_on`/`turn_on`/`turn_off` — no generic multi-value
-hvac-mode concept. Rather than stretch that interface, the richer 4-value `status`
-(off/standby/heating/cooling) is exposed as its own `HpmOperatingStatusSensor` with an
-`IntEnum` translation via `AqualinkSensor.value_enum`.
+`HpmHeatPump` owns `state`/`tsp` and composes the rest from its sibling devices,
+which stay the direct controls for those fields (see
+[Devices vs climate composition](../../contributing/architecture.md#devices-vs-climate-composition)):
+
+- `hvac_mode`: `OFF` when `state` is 0; otherwise `HEAT_COOL` when the
+  `cooling_priority` switch (`cl`) is on (the unit heats or cools toward the one set
+  point), else `HEAT`. `HEAT_COOL` is only in `hvac_modes` when `cooling_priority`
+  exists, i.e. the unit reports `cl`.
+- `hvac_action`: from the `status` sensor, 0/1/2/3 → `OFF`/`IDLE`/`HEATING`/`COOLING`;
+  `None` if absent or unknown.
+- `set_hvac_mode`: switches `cooling_priority` first (its own guard skips a no-op
+  write), then `state`, so the unit never powers on in the wrong mode. Two
+  desired-state writes, since a combined write is unverified. `OFF` only writes
+  `state`, leaving `cl` as it was.
 
 ### Conservative, explicitly-flagged set-point bounds
 

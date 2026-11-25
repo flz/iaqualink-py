@@ -6,7 +6,11 @@ from collections.abc import Callable
 from typing import Any, cast
 
 from iaqualink.client import AqualinkClient
-from iaqualink.device import AqualinkSensor, AqualinkSwitch
+from iaqualink.device import (
+    AqualinkBinarySensor,
+    AqualinkSensor,
+    AqualinkSwitch,
+)
 from iaqualink.system import AqualinkSystem, SystemStatus
 from iaqualink.systems.exo.device import (
     ExoAttributeSensor,
@@ -15,11 +19,13 @@ from iaqualink.systems.exo.device import (
     ExoClimate,
     ExoDevice,
     ExoFilterPump,
+    ExoHeater,
     ExoSensor,
 )
 from iaqualink.systems.exo.system import ExoSystem
 
 from ...conformance.fixtures import (
+    BinarySensorFixture,
     ClimateFixture,
     DeviceFixture,
     SensorFixture,
@@ -250,8 +256,32 @@ exo_system_factories: list[tuple[str, Callable[[], Any]]] = [
     ("exo-system", _exo_system),
 ]
 
+# ---------------------------------------------------------------------------
+# Binary sensor fixtures
+# ---------------------------------------------------------------------------
+
+
+def _exo_heater() -> BinarySensorFixture:
+    system = make_system()
+    data_on: dict[str, Any] = {"name": "heater", "state": 1}
+    data_off: dict[str, Any] = {**data_on, "state": 0}
+    return BinarySensorFixture(
+        device_on=cast(
+            AqualinkBinarySensor, ExoDevice.from_data(system, data_on)
+        ),
+        device_off=cast(
+            AqualinkBinarySensor,
+            ExoDevice.from_data(system, data_off),
+        ),
+        expected_class=ExoHeater,
+    )
+
+
+exo_binary_sensor_factories: list[tuple[str, Callable[[], Any]]] = [
+    ("exo-heater", _exo_heater),
+]
+
 # EXO does not implement these device types.
-exo_binary_sensor_factories: list[tuple[str, Callable[[], Any]]] = []
 exo_light_factories: list[tuple[str, Callable[[], Any]]] = []
 exo_number_factories: list[tuple[str, Callable[[], Any]]] = []
 exo_fan_factories: list[tuple[str, Callable[[], Any]]] = []

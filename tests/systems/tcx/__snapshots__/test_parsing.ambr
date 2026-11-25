@@ -2,11 +2,17 @@
 # name: test_parse_main_plus_fea_delta
   dict({
     'TspBdy0': dict({
-      'current_temperature': '82.0',
+      'current_temperature': 82.0,
       'entity_category': None,
+      'hvac_action': None,
+      'hvac_mode': 'off',
+      'hvac_modes': list([
+        <AqualinkHvacMode.OFF: 'off'>,
+        <AqualinkHvacMode.HEAT: 'heat'>,
+      ]),
       'is_on': False,
       'label': 'Pool',
-      'target_temperature': '88.0',
+      'target_temperature': 88.0,
       'temperature_unit': 'F',
       'type': 'TcxClimate',
     }),
@@ -215,11 +221,17 @@
 # name: test_parse_main_shadow
   dict({
     'TspBdy0': dict({
-      'current_temperature': '82.0',
+      'current_temperature': 82.0,
       'entity_category': None,
+      'hvac_action': None,
+      'hvac_mode': 'off',
+      'hvac_modes': list([
+        <AqualinkHvacMode.OFF: 'off'>,
+        <AqualinkHvacMode.HEAT: 'heat'>,
+      ]),
       'is_on': False,
       'label': 'Pool',
-      'target_temperature': '88.0',
+      'target_temperature': 88.0,
       'temperature_unit': 'F',
       'type': 'TcxClimate',
     }),

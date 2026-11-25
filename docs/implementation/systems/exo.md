@@ -59,7 +59,9 @@ The reference shadow payload does not include a temperature unit field. The Pyth
 
 ### Heater device
 
-The reference app derives a heater device from `heating.state` but does not expose it as a distinct entity in shadow processing. The Python implementation creates a separate `"heater"` device entry with only the `state` field. This is a library extension not observed in the reference.
+The reference app derives a heater device from `heating.state` but does not expose it as a distinct entity in shadow processing. The Python implementation creates a separate `"heater"` device entry with only the `state` field: `ExoHeater`, an `AqualinkBinarySensor` (device class `running`) that is on while the heater is firing. This is a library extension not observed in the reference.
+
+`ExoClimate` (the `heating` device) owns the writable `enabled`/`sp` fields and reads `state` from its own copy of the same `heating` object: `hvac_mode` follows `heating.enabled` (`OFF`/`HEAT`), and `hvac_action` is `OFF` when disabled, else `HEATING`/`IDLE` from `heating.state`.
 
 ### Stripped shadow fields
 
@@ -75,7 +77,7 @@ The Python implementation strips `boost_time`, `vsp_speed`, `sn`, `vr`, and `ver
 | 4 | `Authorization` format for REST shadow: not observed | Sends bare `{id_token}` — consistent with other shadow endpoints |
 | 5 | `boost_time`, `vsp_speed`, `sn`, `vr`, `version` present in shadow | Python strips these fields — consistent with reference filtering |
 | 6 | Temperature unit not present as a shadow field | Python hardcodes `temp_unit = "C"` — not contradicted by reference |
-| 7 | `heater` device derived from `heating.state` | Python creates a separate `"heater"` device entry — not observed in reference as a distinct entity |
+| 7 | `heater` device derived from `heating.state` | Python creates a separate `"heater"` binary sensor — not observed in reference as a distinct entity |
 
 ## See Also
 

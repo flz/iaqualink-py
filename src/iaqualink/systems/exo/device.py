@@ -5,11 +5,14 @@ from enum import IntEnum, unique
 from typing import TYPE_CHECKING, Any, cast
 
 from iaqualink.device import (
+    AqualinkBinarySensor,
     AqualinkClimate,
     AqualinkDevice,
     AqualinkSensor,
     AqualinkSwitch,
 )
+from iaqualink.enums import AqualinkHvacAction
+from iaqualink.utils.temperature import parse_temperature
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine
@@ -162,8 +165,20 @@ class ExoAttributeSwitch(ExoSwitch):
         return self.system.set_toggle
 
 
-class ExoHeater(ExoDevice):
-    """This device is to separate the state of the heater from the climate to maintain the existing homeassistant API"""
+class ExoHeater(ExoDevice, AqualinkBinarySensor):
+    """Whether the heater is firing (`heating.state`), read-only.
+
+    Built from the same `heating` object as ExoClimate, which owns the
+    writable `enabled`/`sp` fields.
+    """
+
+    @property
+    def is_on(self) -> bool:
+        return self.data["state"] == ExoState.ON
+
+    @property
+    def device_class(self) -> str | None:
+        return "running"
 
 
 class ExoClimate(ExoSwitch, AqualinkClimate):
@@ -181,16 +196,12 @@ class ExoClimate(ExoSwitch, AqualinkClimate):
         return cast(ExoSensor, self.system.devices["sns_3"])
 
     @property
-    def _heater(self) -> ExoHeater:
-        return cast(ExoHeater, self.system.devices["heater"])
+    def current_temperature(self) -> float | None:
+        return parse_temperature(self._sensor.value)
 
     @property
-    def current_temperature(self) -> str:
-        return self._sensor.value
-
-    @property
-    def target_temperature(self) -> str:
-        return str(self.data["sp"])
+    def target_temperature(self) -> float | None:
+        return parse_temperature(self.data.get("sp"))
 
     @property
     def min_temp(self) -> int:
@@ -206,6 +217,15 @@ class ExoClimate(ExoSwitch, AqualinkClimate):
     @property
     def is_on(self) -> bool:
         return self.data["enabled"] == ExoState.ON
+
+    @property
+    def hvac_action(self) -> AqualinkHvacAction | None:
+        # heating.enabled is the mode, heating.state whether it's firing.
+        if not self.is_on:
+            return AqualinkHvacAction.OFF
+        if self.data.get("state") == ExoState.ON:
+            return AqualinkHvacAction.HEATING
+        return AqualinkHvacAction.IDLE
 
     async def turn_on(self) -> None:
         if self.is_on is False:

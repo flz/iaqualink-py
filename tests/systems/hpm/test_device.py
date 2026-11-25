@@ -2,7 +2,10 @@ from __future__ import annotations
 
 from typing import Any, cast
 
+import pytest
+
 from iaqualink.client import AqualinkClient
+from iaqualink.enums import AqualinkHvacAction, AqualinkHvacMode
 from iaqualink.systems.hpm.device import (
     HpmAirTemperature,
     HpmAttributeSensor,
@@ -208,7 +211,7 @@ class TestHpmHeatPump:
             ),
         )
         system.devices = {"water_temp": water}
-        assert heatpump.current_temperature == "30.4"
+        assert heatpump.current_temperature == 30.4
 
     def test_current_temperature_none_without_sensor(self) -> None:
         system = _make_system()
@@ -220,3 +223,104 @@ class TestHpmHeatPump:
         )
         system.devices = {}
         assert heatpump.current_temperature is None
+
+
+def _heatpump(
+    *, state: int, cl: int | None = None, status: int | None = None
+) -> tuple[HpmSystem, HpmHeatPump, list[tuple]]:
+    """Heat pump plus its `cooling_priority`/`status` siblings, if given."""
+    system = _make_system()
+    dev = cast(
+        HpmHeatPump,
+        HpmDevice.from_data(
+            system, _data(name="heatpump", state=state, tsp=28)
+        ),
+    )
+    system.devices = {"heatpump": dev}
+    if cl is not None:
+        system.devices["cooling_priority"] = HpmDevice.from_data(
+            system, _data(name="cooling_priority", cl=cl)
+        )
+    if status is not None:
+        system.devices["status"] = HpmDevice.from_data(
+            system, _data(name="status", status=status)
+        )
+    sent: list[tuple] = []
+
+    async def fake_set_state(state: int) -> None:
+        sent.append(("state", state))
+
+    async def fake_set_cooling_priority(enabled: int) -> None:
+        sent.append(("cl", enabled))
+
+    system.set_state = fake_set_state  # type: ignore[method-assign]  # ty: ignore
+    system.set_cooling_priority = fake_set_cooling_priority  # type: ignore[method-assign]  # ty: ignore
+    return system, dev, sent
+
+
+class TestHpmHeatPumpHvac:
+    def test_modes_without_cl(self) -> None:
+        _, dev, _ = _heatpump(state=1)
+        assert dev.hvac_modes == [AqualinkHvacMode.OFF, AqualinkHvacMode.HEAT]
+
+    def test_modes_with_cl(self) -> None:
+        _, dev, _ = _heatpump(state=1, cl=0)
+        assert AqualinkHvacMode.HEAT_COOL in dev.hvac_modes
+
+    @pytest.mark.parametrize(
+        ("state", "cl", "mode"),
+        [
+            (0, 1, AqualinkHvacMode.OFF),
+            (1, 0, AqualinkHvacMode.HEAT),
+            (1, 1, AqualinkHvacMode.HEAT_COOL),
+        ],
+    )
+    def test_mode(self, state: int, cl: int, mode: AqualinkHvacMode) -> None:
+        _, dev, _ = _heatpump(state=state, cl=cl)
+        assert dev.hvac_mode is mode
+
+    @pytest.mark.parametrize(
+        ("status", "action"),
+        [
+            (0, AqualinkHvacAction.OFF),
+            (1, AqualinkHvacAction.IDLE),
+            (2, AqualinkHvacAction.HEATING),
+            (3, AqualinkHvacAction.COOLING),
+            (9, None),
+            (None, None),  # no status sensor
+        ],
+    )
+    def test_action(
+        self, status: int | None, action: AqualinkHvacAction | None
+    ) -> None:
+        _, dev, _ = _heatpump(state=1, status=status)
+        assert dev.hvac_action is action
+
+    async def test_set_heat_cool_from_off(self) -> None:
+        _, dev, sent = _heatpump(state=0, cl=0)
+        await dev.set_hvac_mode(AqualinkHvacMode.HEAT_COOL)
+        assert sent == [("cl", 1), ("state", 1)]
+
+    async def test_set_heat_from_heat_cool(self) -> None:
+        _, dev, sent = _heatpump(state=1, cl=1)
+        await dev.set_hvac_mode(AqualinkHvacMode.HEAT)
+        assert sent == [("cl", 0)]
+
+    async def test_set_heat_noop(self) -> None:
+        _, dev, sent = _heatpump(state=1, cl=0)
+        await dev.set_hvac_mode(AqualinkHvacMode.HEAT)
+        assert sent == []
+
+    async def test_set_heat_without_cl_doesnt_write_cl(self) -> None:
+        _, dev, sent = _heatpump(state=0)
+        await dev.set_hvac_mode(AqualinkHvacMode.HEAT)
+        assert sent == [("state", 1)]
+
+    async def test_set_off_leaves_cl(self) -> None:
+        _, dev, sent = _heatpump(state=1, cl=1)
+        await dev.set_hvac_mode(AqualinkHvacMode.OFF)
+        assert sent == [("state", 0)]
+
+    def test_target_temperature_float(self) -> None:
+        _, dev, _ = _heatpump(state=1)
+        assert dev.target_temperature == 28.0

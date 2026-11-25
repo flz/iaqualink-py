@@ -29,6 +29,7 @@ from iaqualink.device import (
     AqualinkSwitch,
     AqualinkVacuum,
 )
+from iaqualink.enums import AqualinkHvacMode
 from iaqualink.exception import (
     AqualinkException,
     AqualinkInvalidParameterException,
@@ -318,18 +319,21 @@ def _format_device_line(device_name: str, device: AqualinkDevice) -> Text:
         state_str = " / ".join(parts) if parts else None
         translated = None
     elif isinstance(device, AqualinkClimate):
-        if device.is_on:
+        mode = device.hvac_mode
+        if mode is AqualinkHvacMode.OFF:
+            state_str = "off"
+        else:
+            action = device.hvac_action
+            status = f"{mode}, {action}" if action is not None else str(mode)
             cur = device.current_temperature
             tgt = device.target_temperature
             unit = f"°{device.temperature_unit}"
             if cur is not None and tgt is not None:
-                state_str = f"{cur}{unit} → {tgt}{unit} (on)"
+                state_str = f"{cur:g}{unit} → {tgt:g}{unit} ({status})"
             elif cur is not None:
-                state_str = f"{cur}{unit} (on)"
+                state_str = f"{cur:g}{unit} ({status})"
             else:
-                state_str = "on"
-        else:
-            state_str = "off"
+                state_str = status
         translated = None
     elif isinstance(
         device,

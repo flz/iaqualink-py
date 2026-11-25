@@ -12,6 +12,8 @@ from iaqualink.device import (
     AqualinkSensor,
     AqualinkSwitch,
 )
+from iaqualink.enums import AqualinkHvacAction, AqualinkHvacMode
+from iaqualink.utils.temperature import parse_temperature
 
 if TYPE_CHECKING:
     from iaqualink.systems.hpm.system import HpmSystem
@@ -33,6 +35,14 @@ class HpmOperatingState(IntEnum):
     STANDBY = 1
     HEATING = 2
     COOLING = 3
+
+
+_HPM_HVAC_ACTIONS: dict[HpmOperatingState, AqualinkHvacAction] = {
+    HpmOperatingState.OFF: AqualinkHvacAction.OFF,
+    HpmOperatingState.STANDBY: AqualinkHvacAction.IDLE,
+    HpmOperatingState.HEATING: AqualinkHvacAction.HEATING,
+    HpmOperatingState.COOLING: AqualinkHvacAction.COOLING,
+}
 
 
 @unique
@@ -132,9 +142,10 @@ class HpmAttributeSensor(HpmDevice, AqualinkSensor):
 class HpmHeatPump(HpmDevice, AqualinkClimate):
     """The heat pump itself: on/off (`state`) plus set point (`tsp`).
 
-    The finer-grained `status` (off/standby/heating/cooling) is a separate
-    sensor rather than folded in here, since AqualinkClimate has no
-    hvac-mode concept beyond is_on.
+    hvac_mode combines `state` with the sibling `cooling_priority` switch
+    (`cl`, "Allow Cool Mode"): with cooling allowed the unit heats or cools
+    toward the one set point, i.e. HEAT_COOL. hvac_action comes from the
+    sibling `status` sensor.
     """
 
     @property
@@ -151,24 +162,78 @@ class HpmHeatPump(HpmDevice, AqualinkClimate):
             await self.system.set_state(0)
 
     @property
+    def _cooling_priority(self) -> HpmCoolingPriority | None:
+        return cast(
+            "HpmCoolingPriority | None",
+            self.system.devices.get("cooling_priority"),
+        )
+
+    @property
+    def _cooling_allowed(self) -> bool | None:
+        cooling = self._cooling_priority
+        return None if cooling is None else cooling.is_on
+
+    @property
+    def hvac_modes(self) -> list[AqualinkHvacMode]:
+        modes = [AqualinkHvacMode.OFF, AqualinkHvacMode.HEAT]
+        # A unit that doesn't report `cl` can't be switched into cooling.
+        if self._cooling_allowed is not None:
+            modes.append(AqualinkHvacMode.HEAT_COOL)
+        return modes
+
+    @property
+    def hvac_mode(self) -> AqualinkHvacMode:
+        if not self.is_on:
+            return AqualinkHvacMode.OFF
+        if self._cooling_allowed:
+            return AqualinkHvacMode.HEAT_COOL
+        return AqualinkHvacMode.HEAT
+
+    @property
+    def hvac_action(self) -> AqualinkHvacAction | None:
+        sensor = cast(
+            "HpmOperatingStatusSensor | None", self.system.devices.get("status")
+        )
+        status = None if sensor is None else sensor.value
+        if status is None:
+            return None
+        try:
+            return _HPM_HVAC_ACTIONS[HpmOperatingState(status)]
+        except ValueError:
+            return None
+
+    async def _set_hvac_mode(self, hvac_mode: AqualinkHvacMode) -> None:
+        if hvac_mode is AqualinkHvacMode.OFF:
+            await self.turn_off()
+            return
+        # Set `cl` before powering on so the unit never starts in the
+        # wrong mode. Two writes: a combined desired-state write is
+        # unverified.
+        # A unit not reporting `cl` only offers HEAT; leave `cl` alone.
+        cooling = self._cooling_priority
+        if cooling is not None:
+            if hvac_mode is AqualinkHvacMode.HEAT_COOL:
+                await cooling.turn_on()
+            else:
+                await cooling.turn_off()
+        await self.turn_on()
+
+    @property
     def temperature_unit(self) -> str:
         # No unit field exists in this system's payload; all observed
         # values were Celsius.
         return "C"
 
     @property
-    def current_temperature(self) -> str | None:
+    def current_temperature(self) -> float | None:
         water = cast(
             "HpmProbeSensor | None", self.system.devices.get("water_temp")
         )
-        if water is None or water.value is None:
-            return None
-        return str(water.value)
+        return None if water is None else water.value
 
     @property
-    def target_temperature(self) -> str | None:
-        tsp = self.data.get("tsp")
-        return str(tsp) if tsp is not None else None
+    def target_temperature(self) -> float | None:
+        return parse_temperature(self.data.get("tsp"))
 
     @property
     def min_temp(self) -> int:

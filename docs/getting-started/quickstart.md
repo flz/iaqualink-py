@@ -65,17 +65,20 @@ if isinstance(pool_light, AqualinkLight):
 #### Thermostats
 
 ```python
-from iaqualink.device import AqualinkClimate
+from iaqualink import AqualinkClimate, AqualinkHvacMode
 
-# Set spa temperature
-spa_heater = devices.get('spa_set_point')
-if isinstance(spa_heater, AqualinkClimate):
-    await spa_heater.set_temperature(102)
+# Heat the spa to 102
+spa = devices.get('spa_thermostat')
+if isinstance(spa, AqualinkClimate):
+    await spa.set_hvac_mode(AqualinkHvacMode.HEAT)
+    await spa.set_temperature(102)
+    print(spa.hvac_mode, spa.hvac_action)  # e.g. "heat", "heating"
 
-# Set pool temperature
-pool_heater = devices.get('pool_set_point')
-if isinstance(pool_heater, AqualinkClimate):
-    await pool_heater.set_temperature(82)
+# Cool the pool, if the system can
+pool = devices.get('pool_thermostat')
+if isinstance(pool, AqualinkClimate) and AqualinkHvacMode.COOL in pool.hvac_modes:
+    await pool.set_hvac_mode(AqualinkHvacMode.COOL)
+    await pool.set_temperature(82)  # writes the chill set point in COOL
 ```
 
 ### Monitoring System Status

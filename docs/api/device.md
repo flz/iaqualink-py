@@ -124,15 +124,33 @@ All devices inherit these properties from `AqualinkDevice`:
 
 | Member | Type | Description |
 |---|---|---|
-| `is_on` | `bool` | `True` if heating/cooling is active |
+| `is_on` | `bool` | `True` unless `hvac_mode` is `OFF` |
 | `turn_on()` | async | Enable climate control |
 | `turn_off()` | async | Disable climate control |
+| `hvac_modes` | `list[AqualinkHvacMode]` | Modes the device can be put in (default `[OFF, HEAT]`) |
+| `hvac_mode` | `AqualinkHvacMode` | Current mode |
+| `set_hvac_mode(mode)` | async | Switch mode (validates against `hvac_modes`) |
+| `hvac_action` | `AqualinkHvacAction \| None` | What it's doing now (`off`/`idle`/`heating`/`cooling`); `None` if the system doesn't report it |
 | `temperature_unit` | `str` | `"C"` or `"F"` |
-| `current_temperature` | `str` | Current measured temperature |
-| `target_temperature` | `str` | Current set-point |
+| `current_temperature` | `float \| None` | Current measured temperature |
+| `target_temperature` | `float \| None` | Set point for the current `hvac_mode` |
+| `target_temperature_step` | `float` | Set-point granularity (default `1.0`) |
 | `min_temp` | `int` | Minimum allowed set-point |
 | `max_temp` | `int` | Maximum allowed set-point |
-| `set_temperature(temperature)` | async | Set target temperature (validates range) |
+| `set_temperature(temperature)` | async | Set the current mode's target temperature (validates range) |
+
+`AqualinkHvacMode` and `AqualinkHvacAction` (in `iaqualink.enums`) use the same
+string values as Home Assistant's `HVACMode`/`HVACAction`, so a consumer can
+convert with `HVACMode(device.hvac_mode)` without any per-system logic.
+`HEAT_COOL` means "heat or cool toward the single set point" — no system has a
+low/high range.
+
+| System | `hvac_modes` | `hvac_action` source |
+|---|---|---|
+| iaqua | `OFF`, `HEAT`; plus `COOL` on the pool thermostat with a chill-capable heat pump | heater state (`1` heating, `3` idle); heat pump status |
+| exo | `OFF`, `HEAT` | `heating.state` |
+| hpm | `OFF`, `HEAT`; plus `HEAT_COOL` when the unit reports `cl` | `status` |
+| tcx | `OFF`, `HEAT` | not reported (`None`) |
 
 ## Number Properties and Methods
 

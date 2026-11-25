@@ -124,7 +124,7 @@ class ExoSystem(AqualinkSystem):
             attrs = {"name": name}
             attrs.update(reported["heating"])
             devices.update({name: attrs})
-            # extract heater state into seperate device to maintain homeassistant API
+            # heating.state (is it firing) as its own read-only device.
             name = "heater"
             attrs = {"name": name}
             attrs.update({"state": reported["heating"]["state"]})

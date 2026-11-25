@@ -31,6 +31,13 @@ class IaquaHpmMode(StrEnum):
 
 
 @unique
+class IaquaHpmType(StrEnum):
+    # Only 2-wired units support app-driven heat/chill switching.
+    TWO_WIRED = "2-wired"
+    FOUR_WIRED = "4-wired"
+
+
+@unique
 class IaquaHpmStatus(StrEnum):
     OFF = "off"
     ENABLED = "enabled"

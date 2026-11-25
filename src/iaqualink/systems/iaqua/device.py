@@ -16,6 +16,7 @@ from iaqualink.device import (
     AqualinkSensor,
     AqualinkSwitch,
 )
+from iaqualink.enums import AqualinkHvacAction, AqualinkHvacMode
 from iaqualink.exception import (
     AqualinkInvalidParameterException,
     AqualinkOperationNotSupportedException,
@@ -29,6 +30,7 @@ from iaqualink.systems.iaqua.enums import (
     IaquaHpmStatus,
     IaquaTemperatureUnit,
 )
+from iaqualink.utils.temperature import parse_temperature
 
 if TYPE_CHECKING:
     from iaqualink.systems.iaqua.system import IaquaSystem
@@ -816,7 +818,13 @@ class IaquaIclLight(IaquaDevice, AqualinkLight):
 
 
 class IaquaClimate(IaquaDevice, AqualinkClimate):
-    """Virtual thermostat composed from a set-point Number, a temp Sensor, and a heater Switch."""
+    """Virtual thermostat composed from a set-point Number, a temp Sensor, and a heater Switch.
+
+    A pool thermostat on a system with a chill-capable paired heat pump
+    also folds in the heat pump (enable + heat/chill mode) and the pool
+    chill set point, adding COOL to hvac_modes. See the iaqua
+    implementation notes for the mode mapping.
+    """
 
     @property
     def _type(self) -> str:
@@ -843,6 +851,32 @@ class IaquaClimate(IaquaDevice, AqualinkClimate):
         return cast(IaquaSensor, self.system.devices[f"{self._type}_temp"])
 
     @property
+    def _heatpump(self) -> IaquaHeatPump | None:
+        """The paired heat pump, if it can chill and this is the pool thermostat.
+
+        `heatpump_mode` only exists when chill is available, and the chill
+        set point is pool-only.
+        """
+        devices = self.system.devices
+        if (
+            self._type != "pool"
+            or "heatpump_mode" not in devices
+            or "pool_chill_set_point" not in devices
+        ):
+            return None
+        return cast("IaquaHeatPump | None", devices.get("heatpump"))
+
+    @property
+    def _chill_set_point(self) -> IaquaSetPoint:
+        return cast(IaquaSetPoint, self.system.devices["pool_chill_set_point"])
+
+    @property
+    def _heatpump_mode(self) -> str | None:
+        return cast(
+            IaquaHeatPumpMode, self.system.devices["heatpump_mode"]
+        ).current_option
+
+    @property
     def temperature_unit(self) -> IaquaTemperatureUnit:
         if self.system.temp_unit is None:
             raise AqualinkStateUnavailableException(
@@ -851,12 +885,14 @@ class IaquaClimate(IaquaDevice, AqualinkClimate):
         return self.system.temp_unit
 
     @property
-    def current_temperature(self) -> str:
-        return self._sensor.value
+    def current_temperature(self) -> float | None:
+        return parse_temperature(self._sensor.value)
 
     @property
-    def target_temperature(self) -> str:
-        return self._set_point.state
+    def target_temperature(self) -> float | None:
+        if self.hvac_mode is AqualinkHvacMode.COOL:
+            return self._chill_set_point.current_value
+        return self._set_point.current_value
 
     @property
     def min_temp(self) -> int:
@@ -871,19 +907,82 @@ class IaquaClimate(IaquaDevice, AqualinkClimate):
         return IAQUA_TEMP_CELSIUS_HIGH
 
     @property
+    def hvac_modes(self) -> list[AqualinkHvacMode]:
+        modes = [AqualinkHvacMode.OFF, AqualinkHvacMode.HEAT]
+        if self._heatpump is not None:
+            modes.append(AqualinkHvacMode.COOL)
+        return modes
+
+    @property
+    def hvac_mode(self) -> AqualinkHvacMode:
+        heatpump = self._heatpump
+        if heatpump is not None and heatpump.is_on:
+            if self._heatpump_mode == IaquaHpmMode.CHILL:
+                return AqualinkHvacMode.COOL
+            return AqualinkHvacMode.HEAT
+        if self._heater.is_on:
+            return AqualinkHvacMode.HEAT
+        return AqualinkHvacMode.OFF
+
+    @property
+    def hvac_action(self) -> AqualinkHvacAction | None:
+        mode = self.hvac_mode
+        if mode is AqualinkHvacMode.OFF:
+            return AqualinkHvacAction.OFF
+        heatpump = self._heatpump
+        heatpump_running = (
+            heatpump is not None and heatpump.state == IaquaHpmStatus.ON
+        )
+        if mode is AqualinkHvacMode.COOL:
+            return (
+                AqualinkHvacAction.COOLING
+                if heatpump_running
+                else AqualinkHvacAction.IDLE
+            )
+        if self._heater.state == IaquaHeaterState.ON or heatpump_running:
+            return AqualinkHvacAction.HEATING
+        return AqualinkHvacAction.IDLE
+
+    @property
     def is_on(self) -> bool:
-        return self._heater.is_on
+        return self.hvac_mode is not AqualinkHvacMode.OFF
 
     async def turn_on(self) -> None:
-        if not self._heater.is_on:
-            await self._heater.turn_on()
+        await self._heater.turn_on()
 
     async def turn_off(self) -> None:
-        if self._heater.is_on:
-            await self._heater.turn_off()
+        await self._heater.turn_off()
+        heatpump = self._heatpump
+        if heatpump is not None:
+            await heatpump.turn_off()
+
+    async def _set_hvac_mode(self, hvac_mode: AqualinkHvacMode) -> None:
+        if hvac_mode is AqualinkHvacMode.OFF:
+            await self.turn_off()
+            return
+        heatpump = self._heatpump
+        if hvac_mode is AqualinkHvacMode.HEAT:
+            if (
+                heatpump is not None
+                and self._heatpump_mode == IaquaHpmMode.CHILL
+            ):
+                await self.system.switch_hpm_mode(IaquaHpmMode.HEAT)
+            await self._heater.turn_on()
+            return
+        # COOL is only offered when a chill-capable heat pump is present.
+        if heatpump is None:
+            raise AqualinkOperationNotSupportedException
+        if self._heatpump_mode != IaquaHpmMode.CHILL:
+            await self.system.switch_hpm_mode(IaquaHpmMode.CHILL)
+        await heatpump.turn_on()
+        # The relay heater would work against the heat pump.
+        await self._heater.turn_off()
 
     async def _set_temperature(self, temperature: int) -> None:
-        await self._set_point.set_value(float(temperature))
+        if self.hvac_mode is AqualinkHvacMode.COOL:
+            await self._chill_set_point.set_value(float(temperature))
+        else:
+            await self._set_point.set_value(float(temperature))
 
 
 _HOME_DEVICE_MAP: dict[str, type[IaquaDevice]] = {

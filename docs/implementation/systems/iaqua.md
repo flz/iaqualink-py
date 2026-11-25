@@ -102,6 +102,29 @@ system.temp_unit     # IaquaTemperatureUnit: FAHRENHEIT ("F") or CELSIUS ("C")
 
 `pool_thermostat` and `spa_thermostat` do not appear in any wire response. They are synthesised by `_parse_home_response` when both the matching `{prefix}_set_point` (Number) and `{prefix}_heater` (Switch) are present. This gives callers a single `IaquaClimate` object aggregating the set point, heater state, and temperature sensor — matching the HA climate platform contract without extra network calls.
 
+### Thermostat hvac mode/action
+
+`IaquaClimate` maps the heater state onto `hvac_mode`/`hvac_action`: `"0"` → `OFF`/`OFF`, `"1"` → `HEAT`/`HEATING`, `"3"` (enabled, set point maintained, not firing) → `HEAT`/`IDLE`. Any other value is treated as off.
+
+The **pool** thermostat additionally folds in the paired heat pump when the heat pump can switch to chill (`heatpump_mode` exists — see below) and `pool_chill_set_point` exists, and adds `COOL` to `hvac_modes`. The heat pump is separate equipment with its own enable (`enable_disable_hpm`) and heat/chill mode (`switch_hpm_mode`), so the composition is a library choice, not wire behaviour:
+
+| Heat pump | Heat pump mode | Heater | `hvac_mode` |
+|---|---|---|---|
+| `on`/`enabled` | `chill` | any | `COOL` |
+| `on`/`enabled` | `heat` | any | `HEAT` |
+| `off` | any | `1`/`3` | `HEAT` |
+| `off` | any | other | `OFF` |
+
+`hvac_action` is `COOLING`/`HEATING` when the heat pump status is `on` (or, for `HEAT`, the heater is `"1"`), else `IDLE`. In `COOL`, `target_temperature`/`set_temperature` use `pool_chill_set_point`; otherwise the heat set point.
+
+`set_hvac_mode` writes, in order:
+
+- `COOL`: `switch_hpm_mode=chill` (if not already), `enable_disable_hpm=on` (if off), then toggles the relay heater off if it's on — it would work against the heat pump.
+- `HEAT`: `switch_hpm_mode=heat` if the heat pump is in chill, then the relay heater on. The heat pump's enable is left as-is.
+- `OFF`: relay heater off and heat pump disabled, each only if on.
+
+Each HPM write's echoed status updates `heatpump`/`heatpump_mode` immediately, so later steps see fresh state. Not modelled: the app narrows the heat set-point range by 5 degrees and starts the chill range 5 degrees up when chill is available; `IaquaClimate` keeps the full `min_temp`/`max_temp` range for both. Spa thermostats never offer `COOL` (the chill set point is pool-only).
+
 ### Authorization header format
 
 The reference app sends the `IdToken` bare (no `Bearer` prefix) in the `Authorization` header on session requests. The current Python implementation sends `Bearer {id_token}`. This diverges from the reference but works against the production API.
@@ -218,7 +241,7 @@ All four devices are upserted together by `IaquaSystem._upsert_heatpump()`, fed 
 - `get_home`'s `heatpump_info` object (lowercase keys: `isheatpumpPresent`, `heatpumpstatus`, `heatpumpmode`, `heatpumptype`, `isChillAvailable`) — polled on every `refresh()`.
 - The echoed response from any of the three HPM write commands (`HPMxxx`-cased keys, plus `alert_message` — see below).
 
-`heatpump` and `heatpump_status` are created whenever the heat pump is present. `heatpump_mode` is only created when `isChillAvailable` is true — there's no real choice to offer otherwise, matching the gating already used elsewhere in this system (e.g. ICL zones, OneTouch). `heatpump_alert` is only created once an HPM write-command response has actually supplied `alert_message` — that field is **not** part of `get_home`'s `heatpump_info` shape (not observed in reference there), so a freshly-discovered heat pump has no alert sensor until the first command response arrives. If the heat pump is unpaired (`isheatpumpPresent`/`isHPMPresent` becomes false, or `heatpump_info` disappears from `get_home` entirely), all four devices are removed — mirroring the existing ICL zone `ABSENT` removal behavior.
+`heatpump` and `heatpump_status` are created whenever the heat pump is present. `heatpump_mode` is only created when `isChillAvailable` is true **and** the type is `"2-wired"` — the reference app only offers heat/chill selection for 2-wired units, and gates the chill set point on `isChillAvailable`. Without both there's no real choice to offer, matching the gating already used elsewhere in this system (e.g. ICL zones, OneTouch). The pool thermostat's `COOL` mode inherits the same gating. `heatpump_alert` is only created once an HPM write-command response has actually supplied `alert_message` — that field is **not** part of `get_home`'s `heatpump_info` shape (not observed in reference there), so a freshly-discovered heat pump has no alert sensor until the first command response arrives. If the heat pump is unpaired (`isheatpumpPresent`/`isHPMPresent` becomes false, or `heatpump_info` disappears from `get_home` entirely), all four devices are removed — mirroring the existing ICL zone `ABSENT` removal behavior.
 
 There is no dedicated read-only HPM status command — confirmed from the reference, only `get_home` polling and the three write commands' echoes ever carry HPM status.
 

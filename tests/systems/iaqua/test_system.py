@@ -11,6 +11,7 @@ import respx.router
 
 from iaqualink.client import AqualinkClient
 from iaqualink.const import AQUALINK_API_KEY
+from iaqualink.enums import AqualinkHvacMode
 from iaqualink.exception import (
     AqualinkInvalidParameterException,
     AqualinkServiceException,
@@ -940,6 +941,59 @@ class TestIaquaSystem:
         assert sut.devices["heatpump_mode"].current_option == "chill"
         assert isinstance(sut.devices["heatpump"], IaquaHeatPump)
         assert sut.devices["heatpump"].is_on is True
+
+    async def test_parse_home_no_heatpump_mode_on_4_wired(self) -> None:
+        # The app only offers heat/chill selection on 2-wired units.
+        _, sut = _make_iaqua_system()
+        r = _home_response(
+            [
+                {
+                    "heatpump_info": {
+                        "isheatpumpPresent": True,
+                        "heatpumpstatus": "enabled",
+                        "isChillAvailable": True,
+                        "heatpumpmode": "heat",
+                        "heatpumptype": "4-wired",
+                    }
+                }
+            ]
+        )
+        sut._parse_home_response(r)
+        assert "heatpump" in sut.devices
+        assert "heatpump_mode" not in sut.devices
+
+    @pytest.mark.parametrize(
+        ("hpm_type", "chill", "cool_offered"),
+        [
+            ("2-wired", True, True),
+            ("2-wired", False, False),
+            ("4-wired", True, False),
+        ],
+    )
+    async def test_parse_home_pool_thermostat_cool_gating(
+        self, hpm_type: str, chill: bool, cool_offered: bool
+    ) -> None:
+        _, sut = _make_iaqua_system()
+        r = _home_response(
+            [
+                {"pool_temp": "80"},
+                {"pool_set_point": "86"},
+                {"pool_chill_set_point": "90"},
+                {"pool_heater": "0"},
+                {
+                    "heatpump_info": {
+                        "isheatpumpPresent": True,
+                        "heatpumpstatus": "off",
+                        "isChillAvailable": chill,
+                        "heatpumpmode": "heat",
+                        "heatpumptype": hpm_type,
+                    }
+                },
+            ]
+        )
+        sut._parse_home_response(r)
+        thermostat = cast(IaquaClimate, sut.devices["pool_thermostat"])
+        assert (AqualinkHvacMode.COOL in thermostat.hvac_modes) is cool_offered
 
     async def test_parse_home_no_heatpump_when_info_missing(self) -> None:
         _, sut = _make_iaqua_system()

@@ -77,6 +77,7 @@ _SNAPSHOT_EXCLUDE = frozenset(
         "fan_speed_list",
         "max_temp",
         "min_temp",
+        "target_temperature_step",
     }
 )
 

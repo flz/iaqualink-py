@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 import iaqualink.cli.app as cli_module
+from iaqualink.enums import AqualinkHvacAction, AqualinkHvacMode
 
 from .conftest import (
     FakeClient,
@@ -15,24 +16,35 @@ from .conftest import (
 
 def test_format_device_line_climate_with_temps() -> None:
     thermostat = make_climate(
-        current_temperature="78", target_temperature="82", is_on=True
+        current_temperature=78.0, target_temperature=82.0, is_on=True
     )
     text = cli_module._format_device_line("heater", thermostat)
     assert "78°F" in text.plain
     assert "82°F" in text.plain
-    assert "on" in text.plain
+    assert "heat" in text.plain
 
 
 def test_format_device_line_climate_cur_only_shows_cur() -> None:
-    thermostat = make_climate(current_temperature="78", is_on=True)
+    thermostat = make_climate(current_temperature=78.0, is_on=True)
     text = cli_module._format_device_line("heater", thermostat)
     assert "78°F" in text.plain
-    assert "on" in text.plain
+    assert "heat" in text.plain
+
+
+def test_format_device_line_climate_shows_mode_and_action() -> None:
+    thermostat = make_climate(
+        current_temperature=27.5,
+        target_temperature=28.0,
+        hvac_mode=AqualinkHvacMode.COOL,
+        hvac_action=AqualinkHvacAction.IDLE,
+    )
+    text = cli_module._format_device_line("heater", thermostat)
+    assert "27.5°F → 28°F (cool, idle)" in text.plain
 
 
 def test_format_device_line_climate_off_hides_temps() -> None:
     thermostat = make_climate(
-        current_temperature="86", target_temperature="86", is_on=False
+        current_temperature=86.0, target_temperature=86.0, is_on=False
     )
     text = cli_module._format_device_line("heater", thermostat)
     assert "off" in text.plain

@@ -52,6 +52,15 @@ class NewSwitch(NewDevice, AqualinkSwitch):
     pass
 ```
 
+For `AqualinkClimate`, return temperatures as `float | None`
+(`iaqualink.utils.temperature.parse_temperature` handles `""`/missing
+values). Override `hvac_action` whenever the system reports whether it's
+actually heating or cooling, and `hvac_modes`/`hvac_mode`/`_set_hvac_mode`
+if it supports more than `OFF`/`HEAT`. Consumers should never need to
+inspect sibling devices to work these out. Keep the individual controls as
+devices too — see
+[Devices vs climate composition](architecture.md#devices-vs-climate-composition).
+
 ### 4. Export from `__init__.py`
 
 ```python

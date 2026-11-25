@@ -37,6 +37,7 @@ from iaqualink.systems.iaqua.enums import (
     IaquaBoostControl,
     IaquaBoostMode,
     IaquaBoostStatus,
+    IaquaHpmType,
     IaquaSystemStatus,
     IaquaSystemType,
     IaquaTemperatureUnit,
@@ -458,7 +459,9 @@ class IaquaSystem(AqualinkSystem):
         self._upsert_device(
             "heatpump_status", IaquaHeatPumpStatusSensor, {"state": status}
         )
-        if chill_available:
+        # The app only offers heat/chill selection on 2-wired units, and
+        # only when chill is available.
+        if chill_available and hpm_type == IaquaHpmType.TWO_WIRED:
             self._upsert_device(
                 "heatpump_mode", IaquaHeatPumpMode, {"state": mode}
             )
