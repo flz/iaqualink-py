@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import TYPE_CHECKING, ClassVar, cast
 
@@ -105,6 +106,7 @@ class IaquaSystem(AqualinkSystem):
     def __init__(self, aqualink: AqualinkClient, data: Payload):
         super().__init__(aqualink, data)
 
+        self._set_temps_lock = asyncio.Lock()
         self.system_type: IaquaSystemType | None = None
         self.temp_unit: IaquaTemperatureUnit | None = None
         # Re-evaluated from the home response on every update() call.
@@ -356,22 +358,23 @@ class IaquaSystem(AqualinkSystem):
         self._parse_home_response(r)
 
     async def set_temps(self, temps: Payload) -> None:
-        # Both pool and spa temperatures must be sent together in one request.
-        # Seed args with current set-point values then apply the caller's override.
-        args: Payload = {}
-        i = 1
-        if "spa_set_point" in self.devices:
+        # Each request sends both targets. Wait for the preceding response
+        # before reading the unchanged target or we can undo that write.
+        async with self._set_temps_lock:
+            args: Payload = {}
+            i = 1
+            if "spa_set_point" in self.devices:
+                args[f"temp{i}"] = cast(
+                    IaquaSetPoint, self.devices["spa_set_point"]
+                ).state
+                i += 1
             args[f"temp{i}"] = cast(
-                IaquaSetPoint, self.devices["spa_set_point"]
+                IaquaSetPoint, self.devices["pool_set_point"]
             ).state
-            i += 1
-        args[f"temp{i}"] = cast(
-            IaquaSetPoint, self.devices["pool_set_point"]
-        ).state
-        args.update(temps)
+            args.update(temps)
 
-        r = await self._send_session_request(IAQUA_COMMAND_SET_TEMPS, args)
-        self._parse_home_response(r)
+            r = await self._send_session_request(IAQUA_COMMAND_SET_TEMPS, args)
+            self._parse_home_response(r)
 
     async def enable_disable_hpm(self, turn_on: bool) -> None:
         params: Payload = {"on_off_action": "on" if turn_on else "off"}
