@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Callable
 from typing import Any, cast
@@ -1163,6 +1164,40 @@ class TestIaquaSystem:
         _, sut = _make_iaqua_system()
         heatpump = IaquaHeatPump(sut, {"name": "heatpump", "state": "enabled"})
         assert heatpump.is_on is True
+
+    @pytest.mark.parametrize("pool_first", [True, False])
+    async def test_concurrent_set_points_preserve_both_changes(
+        self, pool_first: bool
+    ) -> None:
+        _, sut = _make_iaqua_system()
+        sut._parse_home_response(
+            _home_response([{"spa_set_point": "98"}, {"pool_set_point": "80"}])
+        )
+        pool = cast(IaquaSetPoint, sut.devices["pool_set_point"])
+        spa = cast(IaquaSetPoint, sut.devices["spa_set_point"])
+
+        async def echo(command: str, params: dict[str, str]) -> MagicMock:
+            assert command == "set_temps"
+            # Let the other writer run while this request is in flight.
+            await asyncio.sleep(0)
+            return _home_response(
+                [
+                    {"spa_set_point": params["temp1"]},
+                    {"pool_set_point": params["temp2"]},
+                ]
+            )
+
+        with patch.object(
+            sut, "_send_session_request", side_effect=echo
+        ) as send:
+            changes = [pool.set_value(84), spa.set_value(96)]
+            if not pool_first:
+                changes.reverse()
+            await asyncio.gather(*changes)
+
+        assert send.await_count == 2
+        assert send.call_args.args[1] == {"temp1": "96", "temp2": "84"}
+        assert (spa.current_value, pool.current_value) == (96, 84)
 
     @patch("httpx.AsyncClient.request")
     async def test_pool_set_point_routes_to_set_temps_without_heatpump(
