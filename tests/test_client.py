@@ -555,6 +555,40 @@ class TestAqualinkClient:
 
         assert mock_request.call_count == 1
 
+    async def test_late_401_reuses_already_refreshed_session(self) -> None:
+        client = _make_client()
+        client._apply_login_data(
+            LOGIN_DATA_WITH_REFRESH, refresh_token_fallback=""
+        )
+
+        async def late_reply(*args: Any, **kwargs: Any) -> MagicMock:
+            # Another request gets a 401 and finishes reauthenticating
+            # before this request's 401 arrives.
+            if kwargs["headers"]["Authorization"] == "Bearer new-id-token":
+                return _make_resp(200, [])
+            if request.await_count == 1:
+                await client.get_systems()
+            return _make_resp(401)
+
+        with (
+            patch(
+                "httpx.AsyncClient.request", side_effect=late_reply
+            ) as request,
+            patch.object(
+                client,
+                "_send_refresh_request",
+                return_value=_make_resp(200, REFRESH_RESPONSE_DATA),
+            ) as refresh,
+        ):
+            assert await client.get_systems() == {}
+
+        await client.close()
+        refresh.assert_awaited_once()
+        assert [
+            call.kwargs["headers"]["Authorization"]
+            for call in request.call_args_list
+        ] == ["Bearer userPoolOAuth:IdToken"] * 2 + ["Bearer new-id-token"] * 2
+
     async def test_refresh_auth_concurrent_calls_only_refresh_once(
         self,
     ) -> None:
@@ -964,28 +998,63 @@ class TestAqualinkClientWebSocket:
             async with client.ws_connect("https://ws.example/devices"):
                 pass
 
-    async def test_send_ws_frame_reauths_and_retries_on_401(self) -> None:
-        # First handshake 401 -> refresh auth -> retry once and succeed,
-        # mirroring the REST read path's reauth-retry.
+    @pytest.mark.parametrize("status", [401, 403])
+    async def test_send_ws_frame_refreshes_before_retry(
+        self, status: int
+    ) -> None:
         client = _make_client()
-        client.id_token = "stale"
+        client._apply_login_data(
+            LOGIN_DATA_WITH_REFRESH, refresh_token_fallback=""
+        )
         ws = AsyncMock()
         ws.receive_text = AsyncMock(return_value="ack")
 
         with (
-            patch.object(client, "_refresh_auth", new=AsyncMock()) as refresh,
+            patch.object(
+                client,
+                "_send_refresh_request",
+                return_value=_make_resp(200, REFRESH_RESPONSE_DATA),
+            ) as refresh,
             patch(
                 "iaqualink.client.aconnect_ws",
-                side_effect=[_ws_cm_upgrade_error(401), _ws_cm(ws)],
+                side_effect=[_ws_cm_upgrade_error(status), _ws_cm(ws)],
             ) as mock_connect,
         ):
             await client.send_ws_frame("https://ws.example/devices", {"a": 1})
 
+        await client.close()
         refresh.assert_awaited_once()
-        assert mock_connect.call_count == 2
+        assert [
+            call.kwargs["headers"]["Authorization"]
+            for call in mock_connect.call_args_list
+        ] == ["userPoolOAuth:IdToken", "new-id-token"]
         ws.send_text.assert_awaited_once()
         ws.receive_text.assert_awaited_once()
+
+    async def test_ws_late_rejection_preserves_newer_session(self) -> None:
+        client = _make_client()
+        client._apply_login_data(
+            LOGIN_DATA_WITH_REFRESH, refresh_token_fallback=""
+        )
+
+        async def reject_after_refresh() -> None:
+            client._apply_login_data(
+                REFRESH_RESPONSE_DATA, refresh_token_fallback=""
+            )
+            raise WebSocketUpgradeError(httpx.Response(401))
+
+        handshake = MagicMock()
+        handshake.__aenter__ = AsyncMock(side_effect=reject_after_refresh)
+        with (
+            patch("iaqualink.client.aconnect_ws", return_value=handshake),
+            pytest.raises(AqualinkServiceUnauthorizedException),
+        ):
+            async with client.ws_connect("https://ws.example/devices"):
+                pass
+
         await client.close()
+        assert client.logged
+        assert client.id_token == "new-id-token"
 
     async def test_ws_connect_forwards_keepalive_when_set(self) -> None:
         client = _make_client()
