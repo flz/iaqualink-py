@@ -302,6 +302,11 @@ class AqualinkClient:
             url = url.replace(serial, mask_serial(serial))
         return url
 
+    def _invalidate_if_current(self, request_id_token: str) -> None:
+        # A late rejection must not undo another request's successful refresh.
+        if self.id_token == request_id_token:
+            self._logged = False
+
     async def send_request(
         self,
         url: str,
@@ -320,6 +325,7 @@ class AqualinkClient:
             self._log_redact_url(url),
             redact_kwargs(kwargs),
         )
+        request_id_token = self.id_token
         try:
             r = await client.request(method, url, headers=headers, **kwargs)
         except (httpx.TransportError, OSError) as e:
@@ -337,7 +343,7 @@ class AqualinkClient:
         )
 
         if r.status_code == httpx.codes.UNAUTHORIZED:
-            self._logged = False
+            self._invalidate_if_current(request_id_token)
             raise AqualinkServiceUnauthorizedException()
 
         if r.status_code == httpx.codes.TOO_MANY_REQUESTS:
@@ -427,6 +433,7 @@ class AqualinkClient:
             # same as the REST path — surface it as unauthorized so callers can
             # reauth and retry. Other upgrade failures propagate unchanged.
             if exc.response.status_code in (401, 403):
+                self._invalidate_if_current(headers["Authorization"])
                 raise AqualinkServiceUnauthorizedException from exc
             raise
 
