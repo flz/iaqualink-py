@@ -58,7 +58,11 @@ from ...conformance.fixtures import (
 # Shared test data constants
 # ---------------------------------------------------------------------------
 
-IAQUA_SYSTEM_DATA: dict = {"serial_number": "SN123456", "device_type": "iaqua"}
+IAQUA_SYSTEM_DATA: dict = {
+    "serial_number": "SN123456",
+    "device_type": "iaqua",
+    "isVSP": "false",
+}
 IAQUA_DEVICE_DATA: dict = {"name": "device", "state": "42"}
 IAQUA_SENSOR_DATA: dict = {"name": "orp", "state": "42"}
 IAQUA_BINARY_SENSOR_OFF_DATA: dict = {"name": "freeze_protection", "state": "0"}
@@ -568,6 +572,7 @@ def _iaqua_system() -> SystemFixture:
     data: dict[str, Any] = {
         "id": 123456,
         "serial_number": "SN123456",
+        "isVSP": "false",
         "created_at": "2017-09-23T01:00:08.000Z",
         "updated_at": "2017-09-23T01:00:08.000Z",
         "name": "Pool",

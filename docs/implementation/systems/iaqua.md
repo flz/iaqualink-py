@@ -277,12 +277,12 @@ Each VSP pump is identified by a `slot_id` (integer). This is stored in `device.
 
 `_refresh_vsp_pumps()` runs **once per system lifetime** (guarded by `_vsp_discovered`):
 
-1. Check `system.data.get("isVSP") == "true"` (`is_vsp` property) — skip if false.
-2. Call `get_vsp_names()` → build `pumpId → pumpName` map.
-3. Call `get_master_device_list()` → filter to `isVSP == "true"` entries; if none found, fall back to `get_vsp_appmodelserials()`. If the response's `count` is less than `totalCount`, log a warning — the list is paginated and there's no documented param to request subsequent pages, so VSP pumps beyond page 1 may go undiscovered.
+1. Check `system.data.get("isVSP")` — skip only on an explicit `"false"`. The flag is absent on some systems that do have a VSP; for those, the next step decides.
+2. Call `get_vsp_names()` → build `pumpId → pumpName` map. A `400` here without the flag means the system has no VSP support, and discovery ends.
+3. Call `get_master_device_list()` → filter to `isVSP == "true"` entries; if none found or the command fails (some systems answer 400), fall back to `get_vsp_appmodelserials()`, ignoring slots with `appId` `0` ("Not Installed"). If the response's `count` is less than `totalCount`, log a warning — the list is paginated and there's no documented param to request subsequent pages, so VSP pumps beyond page 1 may go undiscovered.
 4. For each slot ID not already in `self.devices`: create `IaquaVSPump`, call `fetch_speed()` to populate `_speed_presets`, then add to `self.devices`.
 
-Called from `_refresh()` after `_parse_devices_response`, whenever `is_vsp` is true: `_refresh_vsp_pumps()` runs discovery once; on every subsequent cycle, `_refresh_vsp_speeds()` calls `fetch_speed()` on each already-discovered `IaquaVSPump` instead (see Preset lifecycle below). The pump is never added to `self.devices` before `_speed_presets` is populated. Any `AqualinkServiceException` from either path is logged and swallowed rather than propagated — see "Best-effort VSP refresh" below.
+Called from `_refresh()` after `_parse_devices_response`, unless `isVSP` is `"false"`: `_refresh_vsp_pumps()` runs discovery once; on every subsequent cycle, `_refresh_vsp_speeds()` calls `fetch_speed()` on each already-discovered `IaquaVSPump` instead (see Preset lifecycle below). The pump is never added to `self.devices` before `_speed_presets` is populated. Any `AqualinkServiceException` from either path is logged and swallowed rather than propagated — see "Best-effort VSP refresh" below.
 
 ### Preset lifecycle
 
@@ -303,7 +303,7 @@ await pump.fetch_speed()          # explicit refresh from get_vsp_speedauxinfo i
 
 **Automatic preset refresh on every `_refresh()` cycle:** `_apply_speed_update()` (used after writes) only patches presets named in the response; if the server ever echoed a partial `vsp_speedInfo` list, presets it omitted would keep a stale `enabled` flag indefinitely. `_refresh_vsp_speeds()` calls `fetch_speed()` — which always replaces `_speed_presets` wholesale — for every discovered pump on each `refresh()` cycle, so any staleness self-heals within one cycle at the cost of one extra HTTP call per pump per refresh.
 
-**Best-effort VSP refresh — failures don't disconnect the system:** `_refresh_vsp_pumps()`/`_refresh_vsp_speeds()` run after home/devices/onetouch have already succeeded and `status` is `ONLINE`. The base `refresh()` template normally turns any `AqualinkServiceException` from `_refresh()` into `status = DISCONNECTED`. Since VSP is an optional sub-system, `_refresh()` catches `AqualinkServiceException` around just the VSP block, logs a warning, and leaves `status`/`_vsp_discovered` untouched — a flaky VSP call is retried on the next `refresh()` cycle instead of marking an otherwise-healthy system as disconnected. This is a deliberate, narrow exception to the rule (elsewhere in this codebase) that `_refresh()` implementations should not catch `AqualinkServiceException` subclasses themselves.
+**Best-effort VSP refresh — failures don't disconnect the system:** `_refresh_vsp_pumps()`/`_refresh_vsp_speeds()` run after home/devices/onetouch have already succeeded and `status` is `ONLINE`. The base `refresh()` template normally turns any `AqualinkServiceException` from `_refresh()` into `status = DISCONNECTED`. Since VSP is an optional sub-system, `_refresh()` catches `AqualinkServiceException` around just the VSP block, logs a warning, and leaves `status`/`_vsp_discovered` untouched — a flaky speed refresh is retried on the next `refresh()` cycle, and failed discovery after a wait that doubles from `IAQUA_VSP_DISCOVERY_RETRY_MIN` to `IAQUA_VSP_DISCOVERY_RETRY_MAX`, instead of marking an otherwise-healthy system as disconnected. This is a deliberate, narrow exception to the rule (elsewhere in this codebase) that `_refresh()` implementations should not catch `AqualinkServiceException` subclasses themselves.
 
 **Partial `get_master_device_list` pages are logged, not paginated through:** the response includes `count`/`totalCount`, implying pagination, but there's no documented parameter to request page 2+. Rather than guess at one, `_refresh_vsp_pumps()` logs a warning when `count < totalCount` so under-discovery is diagnosable from a bug report.
 
@@ -317,7 +317,7 @@ await pump.fetch_speed()          # explicit refresh from get_vsp_speedauxinfo i
 
 | # | Reference spec | Current implementation |
 |---|---|---|
-| 1 | `get_master_device_list` used to enumerate VSP devices with `isVSP` flag | ✓ Called during discovery; per-device `isVSP` flag is the primary slot-ID source. Falls back to `get_vsp_appmodelserials` if master list returns no VSP devices. |
+| 1 | `get_master_device_list` used to enumerate VSP devices with `isVSP` flag | ✓ Called during discovery; per-device `isVSP` flag is the primary slot-ID source. Falls back to `get_vsp_appmodelserials` if master list fails or returns no VSP devices. |
 | 2 | `get_vsp_speedauxinfo` response uses `slot` (not `slot_id`) | Parsed via `data.get("vsp_speedInfo", [])` — `slot` field not consumed |
 | 3 | `enable_disable_pump_speedId` response carries updated `vsp_speedInfo` with `status` values | ✓ Parsed by `_apply_speed_update()` after `turn_on`, `turn_off`, and `set_preset_mode` |
 | 4 | `get_vsp_names` / `get_vsp_appmodelserials` called once at discovery | ✓ Matches — guarded by `_vsp_discovered` flag |

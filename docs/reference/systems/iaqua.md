@@ -559,7 +559,7 @@ All VSP commands use the same session endpoint (`https://p-api.iaqualink.net/v2/
 
 ### Discovery
 
-**Step 1 — Check `isVSP` flag.** The iAquaLink system-level data (returned by `AqualinkClient.get_systems()`) may include an `isVSP` field. If `isVSP == "true"`, at least one VSP pump is paired and the discovery commands below should be called.
+**Step 1 — Check `isVSP` flag.** The iAquaLink system-level data (returned by `AqualinkClient.get_systems()`) may include an `isVSP` field. If `isVSP == "true"`, at least one VSP pump is paired and the discovery commands below should be called. The field can also be absent on a system that has a VSP (observed with a Jandy VS FloPro, which the API reports as "Jandy ePump"), so absence does not rule one out.
 
 **Step 2 — Enumerate pumps** using `get_master_device_list`:
 
@@ -700,7 +700,7 @@ Each `vsp_app_model_serials` element:
 | `pumpSerial` | string | VSP device serial number |
 | `modelName` | string | Hardware model name |
 | `modelType` | integer | Model type discriminator |
-| `appId` | integer | Application identifier |
+| `appId` | integer | Application identifier; `0` when nothing is installed in the slot |
 | `appName` | string | Application name |
 
 #### `get_unassigned_serials`

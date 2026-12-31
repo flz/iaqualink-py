@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from itertools import pairwise
 from typing import Any, cast
 from unittest.mock import MagicMock, patch
 
@@ -50,6 +52,7 @@ from iaqualink.systems.iaqua.system import (
     IAQUA_COMMAND_SWITCH_HPM_MODE,
     IAQUA_SESSION_URL,
     IAQUA_SESSION_V1_URL,
+    IAQUA_VSP_DISCOVERY_RETRY_MIN,
     IaquaSystem,
 )
 
@@ -68,6 +71,7 @@ _SYSTEM_DATA: dict[str, Any] = {
     "target_firmware_version": None,
     "update_firmware_start_at": None,
     "last_activity_at": None,
+    "isVSP": "false",
 }
 
 
@@ -84,6 +88,28 @@ def _set_online_for(sut: AqualinkSystem) -> Callable[[object], None]:
         sut.status = SystemStatus.ONLINE
 
     return _inner
+
+
+@contextmanager
+def _patched_refresh(sut: IaquaSystem) -> Iterator[None]:
+    """Stub everything in refresh() except VSP discovery."""
+    with (
+        patch.object(
+            sut, "_send_home_screen_request", return_value=MagicMock()
+        ),
+        patch.object(
+            sut, "_parse_home_response", side_effect=_set_online_for(sut)
+        ),
+        patch.object(
+            sut, "_send_devices_screen_request", return_value=MagicMock()
+        ),
+        patch.object(sut, "_parse_devices_response"),
+        patch.object(
+            sut, "_send_onetouch_screen_request", return_value=MagicMock()
+        ),
+        patch.object(sut, "_parse_onetouch_response"),
+    ):
+        yield
 
 
 def _home_response(extra: list[dict]) -> MagicMock:
@@ -1477,9 +1503,9 @@ class TestIaquaSystem:
         assert isinstance(sut.devices["vsp_pump_5"], IaquaVSPump)
         assert sut._vsp_discovered is True
 
-    async def test_refresh_without_is_vsp_skips_discovery(self) -> None:
+    async def test_refresh_with_is_vsp_false_skips_discovery(self) -> None:
         _, sut = _make_iaqua_system()
-        assert sut.is_vsp is False
+        sut.data["isVSP"] = "false"
 
         with (
             patch.object(
@@ -1507,6 +1533,175 @@ class TestIaquaSystem:
         get_vsp_names.assert_not_called()
         assert sut._vsp_discovered is False
         assert not any(k.startswith("vsp_pump_") for k in sut.devices)
+
+    async def test_refresh_without_is_vsp_flag_runs_discovery(self) -> None:
+        _, sut = _make_iaqua_system()
+        del sut.data["isVSP"]
+        speeds = [
+            {
+                "speedid": 1,
+                "speedName": "Pool",
+                "speedvalue": 2210,
+                "enabled": "true",
+            }
+        ]
+
+        with (
+            _patched_refresh(sut),
+            patch.object(
+                sut,
+                "get_vsp_names",
+                return_value={
+                    "vsp_names": [
+                        {"pumpId": 1, "pumpName": "Pump1"},
+                        {"pumpId": 5, "pumpName": "Main Pump"},
+                    ]
+                },
+            ),
+            patch.object(
+                sut,
+                "get_master_device_list",
+                side_effect=AqualinkServiceException("400 Bad Request"),
+            ),
+            patch.object(
+                sut,
+                "get_vsp_appmodelserials",
+                return_value={
+                    "vsp_app_model_serials": [
+                        {"pumpId": 1, "appId": 0, "appName": "Not Installed"},
+                        {"pumpId": 5, "appId": 1, "appName": "Filtration"},
+                    ]
+                },
+            ),
+            patch.object(
+                sut, "get_vsp_speed", return_value={"vsp_speedInfo": speeds}
+            ),
+        ):
+            await sut.refresh()
+
+        pumps = [k for k in sut.devices if k.startswith("vsp_pump_")]
+        assert pumps == ["vsp_pump_5"]
+        pump = cast(IaquaVSPump, sut.devices["vsp_pump_5"])
+        assert pump.label == "Main Pump"
+        assert pump.preset_mode == "Pool"
+
+    @pytest.mark.parametrize("flag", [None, "true"])
+    @pytest.mark.parametrize(
+        "names",
+        [
+            {"side_effect": AqualinkServiceException("timeout")},
+            {
+                "side_effect": AqualinkServiceException(
+                    "503", response=httpx.Response(503)
+                )
+            },
+            {"side_effect": ValueError("not JSON")},
+            {"return_value": {"vsp_names": None}},
+            {"return_value": {"vsp_names": [{}]}},
+        ],
+    )
+    async def test_vsp_discovery_backs_off_after_failures(
+        self, names: dict[str, Any], flag: str | None
+    ) -> None:
+        _, sut = _make_iaqua_system()
+        del sut.data["isVSP"]
+        if flag:
+            sut.data["isVSP"] = flag
+
+        attempts: list[int] = []
+        with (
+            _patched_refresh(sut),
+            patch.object(sut, "get_vsp_names", **names) as get_vsp_names,
+            patch("iaqualink.systems.iaqua.system.time.monotonic") as clock,
+        ):
+            for now in range(0, 4 * 3600, 15):
+                clock.return_value = float(now)
+                calls = get_vsp_names.call_count
+                await sut.refresh()
+                if get_vsp_names.call_count > calls:
+                    attempts.append(now)
+
+        assert sut.status is SystemStatus.ONLINE
+        waits = [b - a for a, b in pairwise(attempts)]
+        assert waits == [30, 60, 120, 240, 480, 960, 1920, 3600, 3600]
+
+    async def test_vsp_discovery_recovers_after_failure(self) -> None:
+        _, sut = _make_iaqua_system()
+        del sut.data["isVSP"]
+
+        with (
+            _patched_refresh(sut),
+            patch.object(
+                sut,
+                "get_vsp_names",
+                side_effect=[
+                    AqualinkServiceException("timeout"),
+                    {"vsp_names": [{"pumpId": 5, "pumpName": "Main Pump"}]},
+                ],
+            ),
+            patch.object(
+                sut,
+                "get_master_device_list",
+                return_value={"deviceList": [{"id": 5, "isVSP": "true"}]},
+            ),
+            patch.object(
+                sut, "get_vsp_speed", return_value={"vsp_speedInfo": []}
+            ),
+            patch(
+                "iaqualink.systems.iaqua.system.time.monotonic",
+                side_effect=[0.0, 0.0, IAQUA_VSP_DISCOVERY_RETRY_MIN],
+            ),
+        ):
+            await sut.refresh()
+            assert "vsp_pump_5" not in sut.devices
+            await sut.refresh()
+
+        assert "vsp_pump_5" in sut.devices
+
+    @pytest.mark.parametrize(
+        ("flag", "discovered"), [(None, True), ("true", False)]
+    )
+    async def test_vsp_discovery_rejected(
+        self, flag: str | None, discovered: bool
+    ) -> None:
+        """A 400 is final, unless the system says it has a VSP."""
+        _, sut = _make_iaqua_system()
+        del sut.data["isVSP"]
+        if flag:
+            sut.data["isVSP"] = flag
+
+        with (
+            _patched_refresh(sut),
+            patch.object(
+                sut,
+                "get_vsp_names",
+                side_effect=AqualinkServiceException(
+                    "400", response=httpx.Response(400)
+                ),
+            ),
+        ):
+            await sut.refresh()
+
+        assert sut.status is SystemStatus.ONLINE
+        assert sut._vsp_discovered is discovered
+
+    async def test_refresh_vsp_pumps_master_list_unauthorized_raises(
+        self,
+    ) -> None:
+        _, sut = _make_iaqua_system()
+        with (
+            patch.object(sut, "get_vsp_names", return_value={"vsp_names": []}),
+            patch.object(
+                sut,
+                "get_master_device_list",
+                side_effect=AqualinkServiceUnauthorizedException("401"),
+            ),
+            patch.object(sut, "get_vsp_appmodelserials") as get_serials,
+            pytest.raises(AqualinkServiceUnauthorizedException),
+        ):
+            await sut._refresh_vsp_pumps()
+
+        get_serials.assert_not_called()
 
     async def test_refresh_vsp_pumps_empty_discovery(self) -> None:
         _, sut = _make_iaqua_system()

@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 import logging
+import time
 from typing import TYPE_CHECKING, ClassVar, cast
+
+import httpx
 
 from iaqualink.const import AQUALINK_API_KEY
 from iaqualink.exception import (
     AqualinkInvalidParameterException,
     AqualinkServiceException,
+    AqualinkServiceUnauthorizedException,
 )
 from iaqualink.system import AqualinkSystem, SystemStatus
 from iaqualink.systems.iaqua.device import (
@@ -44,8 +48,6 @@ from iaqualink.systems.iaqua.enums import (
 from iaqualink.utils.redact import mask_serial, redact_value
 
 if TYPE_CHECKING:
-    import httpx
-
     from iaqualink.client import AqualinkClient
     from iaqualink.typing import Payload
 
@@ -88,6 +90,10 @@ IAQUA_COMMAND_GET_SWC_CONFIG = "get_swc_config"
 IAQUA_COMMAND_SET_SWC_CONFIG = "set_swc_config"
 IAQUA_COMMAND_CONTROL_SWC_BOOST = "control_swc_boost"
 
+# Seconds to wait after a failed VSP discovery; doubles up to the maximum.
+IAQUA_VSP_DISCOVERY_RETRY_MIN = 30.0
+IAQUA_VSP_DISCOVERY_RETRY_MAX = 3600.0
+
 LOGGER = logging.getLogger("iaqualink.systems.iaqua")
 
 
@@ -112,6 +118,8 @@ class IaquaSystem(AqualinkSystem):
         self._onetouch_supported: bool | None = None
         # VSP pump discovery runs once; False = not yet run.
         self._vsp_discovered: bool = False
+        self._vsp_discovery_retry_delay: float = IAQUA_VSP_DISCOVERY_RETRY_MIN
+        self._vsp_discovery_retry_at: float = 0.0
         # Re-evaluated from the home response on every update() call.
         self._swc_present: bool = False
 
@@ -188,21 +196,23 @@ class IaquaSystem(AqualinkSystem):
         # ICL info embedded in get_devices response as icl_info_list;
         # parsed by _parse_devices_response. get_icl_info times out on hardware.
 
-        if self.is_vsp:
-            try:
-                if not self._vsp_discovered:
-                    await self._refresh_vsp_pumps()
-                else:
+        # The flag is absent on some systems that do have a VSP, so only an
+        # explicit "false" rules one out.
+        if self.data.get("isVSP") != "false":
+            if self._vsp_discovered:
+                try:
                     await self._refresh_vsp_speeds()
-            except AqualinkServiceException:
-                # VSP is an optional sub-system; a flaky VSP call must not
-                # poison the otherwise-healthy refresh() above. Skip and
-                # retry on the next refresh() cycle instead.
-                LOGGER.warning(
-                    "VSP refresh failed for serial=%s; will retry next "
-                    "refresh()",
-                    mask_serial(self.serial),
-                )
+                except AqualinkServiceException:
+                    # VSP is an optional sub-system; a flaky VSP call must not
+                    # poison the otherwise-healthy refresh() above. Skip and
+                    # retry on the next refresh() cycle instead.
+                    LOGGER.warning(
+                        "VSP refresh failed for serial=%s; will retry next "
+                        "refresh()",
+                        mask_serial(self.serial),
+                    )
+            elif time.monotonic() >= self._vsp_discovery_retry_at:
+                await self._discover_vsp_pumps()
 
         if self.has_swc:
             await self.get_swc_config()
@@ -700,15 +710,64 @@ class IaquaSystem(AqualinkSystem):
         LOGGER.debug("Master device list body: %s", redact_value(data))
         return data
 
+    async def _discover_vsp_pumps(self) -> None:
+        """Run VSP discovery; on failure, back off before the next attempt."""
+        try:
+            await self._refresh_vsp_pumps()
+        except (
+            AqualinkServiceException,
+            KeyError,
+            TypeError,
+            ValueError,
+        ) as e:
+            delay = self._vsp_discovery_retry_delay
+            self._vsp_discovery_retry_at = time.monotonic() + delay
+            self._vsp_discovery_retry_delay = min(
+                delay * 2, IAQUA_VSP_DISCOVERY_RETRY_MAX
+            )
+            LOGGER.warning(
+                "VSP discovery failed for serial=%s (%s); will retry in %d "
+                "seconds",
+                mask_serial(self.serial),
+                type(e).__name__,
+                delay,
+            )
+
     async def _refresh_vsp_pumps(self) -> None:
-        names_data = await self.get_vsp_names()
+        try:
+            names_data = await self.get_vsp_names()
+        except AqualinkServiceException as e:
+            if (
+                not self.is_vsp
+                and e.response is not None
+                and e.response.status_code == httpx.codes.BAD_REQUEST
+            ):
+                # The command is rejected, not failing: no VSP support here.
+                LOGGER.debug(
+                    "VSP commands not supported for serial=%s",
+                    mask_serial(self.serial),
+                )
+                self._vsp_discovered = True
+                return
+            raise
         name_map: dict[int, str] = {
             int(p["pumpId"]): str(p["pumpName"])
             for p in names_data.get("vsp_names", [])
         }
 
         # Primary: master device list — per-device isVSP flag identifies slots
-        mdl_data = await self.get_master_device_list()
+        try:
+            mdl_data = await self.get_master_device_list()
+        except AqualinkServiceUnauthorizedException:
+            raise
+        except AqualinkServiceException:
+            # Some systems answer this command with 400 Bad Request.
+            LOGGER.debug(
+                "get_master_device_list failed for serial=%s; falling back "
+                "to get_vsp_appmodelserials",
+                mask_serial(self.serial),
+            )
+            mdl_data = {}
         count, total_count = mdl_data.get("count"), mdl_data.get("totalCount")
         if (
             isinstance(count, int)
@@ -735,6 +794,8 @@ class IaquaSystem(AqualinkSystem):
             vsp_slots = [
                 (int(p["pumpId"]), "")
                 for p in serials_data.get("vsp_app_model_serials", [])
+                # Every slot is listed; appId 0 means "Not Installed".
+                if p.get("appId") != 0
             ]
 
         for pump_id, mdl_name in vsp_slots:
