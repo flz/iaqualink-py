@@ -60,7 +60,7 @@ Note: these iQ20-session VSP commands are distinct from the iQPump protocol hand
 
 #### Peripheral Device List
 
-`get_master_device_list` is implemented and used during VSP pump discovery (see [VSP Pump Control](#vsp-pump-control)).
+`get_master_device_list` is implemented but not used during VSP pump discovery, because its `id` values are not pump slots (see [VSP Pump Control](#vsp-pump-control)).
 
 ## System Status Lifecycle
 
@@ -279,7 +279,7 @@ Each VSP pump is identified by a `slot_id` (integer). This is stored in `device.
 
 1. Check `system.data.get("isVSP")` — skip only on an explicit `"false"`. The flag is absent on some systems that do have a VSP; for those, the next step decides.
 2. Call `get_vsp_names()` → build `pumpId → pumpName` map. A `400` here without the flag means the system has no VSP support, and discovery ends.
-3. Call `get_master_device_list()` → filter to `isVSP == "true"` entries; if none found or the command fails (some systems answer 400), fall back to `get_vsp_appmodelserials()`, ignoring slots with `appId` `0` ("Not Installed"). If the response's `count` is less than `totalCount`, log a warning — the list is paginated and there's no documented param to request subsequent pages, so VSP pumps beyond page 1 may go undiscovered.
+3. Call `get_vsp_appmodelserials()` → keep the slots that have a pump; `appId` `0` means "Not Installed".
 4. For each slot ID not already in `self.devices`: create `IaquaVSPump`, call `fetch_speed()` to populate `_speed_presets`, then add to `self.devices`.
 
 Called from `_refresh()` after `_parse_devices_response`, unless `isVSP` is `"false"`: `_refresh_vsp_pumps()` runs discovery once; on every subsequent cycle, `_refresh_vsp_speeds()` calls `fetch_speed()` on each already-discovered `IaquaVSPump` instead (see Preset lifecycle below). The pump is never added to `self.devices` before `_speed_presets` is populated. Any `AqualinkServiceException` from either path is logged and swallowed rather than propagated — see "Best-effort VSP refresh" below.
@@ -305,7 +305,7 @@ await pump.fetch_speed()          # explicit refresh from get_vsp_speedauxinfo i
 
 **Best-effort VSP refresh — failures don't disconnect the system:** `_refresh_vsp_pumps()`/`_refresh_vsp_speeds()` run after home/devices/onetouch have already succeeded and `status` is `ONLINE`. The base `refresh()` template normally turns any `AqualinkServiceException` from `_refresh()` into `status = DISCONNECTED`. Since VSP is an optional sub-system, `_refresh()` catches `AqualinkServiceException` around just the VSP block, logs a warning, and leaves `status`/`_vsp_discovered` untouched — a flaky speed refresh is retried on the next `refresh()` cycle, and failed discovery after a wait that doubles from `IAQUA_VSP_DISCOVERY_RETRY_MIN` to `IAQUA_VSP_DISCOVERY_RETRY_MAX`, instead of marking an otherwise-healthy system as disconnected. This is a deliberate, narrow exception to the rule (elsewhere in this codebase) that `_refresh()` implementations should not catch `AqualinkServiceException` subclasses themselves.
 
-**Partial `get_master_device_list` pages are logged, not paginated through:** the response includes `count`/`totalCount`, implying pagination, but there's no documented parameter to request page 2+. Rather than guess at one, `_refresh_vsp_pumps()` logs a warning when `count < totalCount` so under-discovery is diagnosable from a bug report.
+**Discovery does not use `get_master_device_list`:** it flags VSPs, but its `id` is not the pump slot that the speed commands need. On one system the same pump is `id` 53 there and `pumpId` 5 in `get_vsp_appmodelserials`.
 
 **`slot_id` in `data`, not constructor:** Keeps the `IaquaDevice` constructor signature uniform (`system, data`). Discovery stores `slot_id` in the data dict; `IaquaVSPump.slot_id` reads it with a default of `1`.
 
@@ -317,7 +317,7 @@ await pump.fetch_speed()          # explicit refresh from get_vsp_speedauxinfo i
 
 | # | Reference spec | Current implementation |
 |---|---|---|
-| 1 | `get_master_device_list` used to enumerate VSP devices with `isVSP` flag | ✓ Called during discovery; per-device `isVSP` flag is the primary slot-ID source. Falls back to `get_vsp_appmodelserials` if master list fails or returns no VSP devices. |
+| 1 | `get_master_device_list` lists devices with an `isVSP` flag | Implemented, not used for discovery: its `id` is not a pump slot |
 | 2 | `get_vsp_speedauxinfo` response uses `slot` (not `slot_id`) | Parsed via `data.get("vsp_speedInfo", [])` — `slot` field not consumed |
 | 3 | `enable_disable_pump_speedId` response carries updated `vsp_speedInfo` with `status` values | ✓ Parsed by `_apply_speed_update()` after `turn_on`, `turn_off`, and `set_preset_mode` |
 | 4 | `get_vsp_names` / `get_vsp_appmodelserials` called once at discovery | ✓ Matches — guarded by `_vsp_discovered` flag |

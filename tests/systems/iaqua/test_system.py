@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import logging
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from itertools import pairwise
@@ -1366,6 +1365,7 @@ class TestIaquaSystem:
 
         params = mock_request.call_args[1]["params"]
         assert params["command"] == IAQUA_COMMAND_GET_MASTER_DEVICE_LIST
+        assert params["listType"] == "1"
         assert params["actionID"] == "command"
         assert params["serial"] == sut.serial
 
@@ -1377,11 +1377,11 @@ class TestIaquaSystem:
                 {"pumpId": 6, "pumpName": "Spa Pump"},
             ]
         }
-        mdl_resp = {
-            "deviceList": [
-                {"id": 5, "name": "ePump 1", "isVSP": "true"},
-                {"id": 6, "name": "ePump 2", "isVSP": "true"},
-                {"id": 7, "name": "Non-VSP", "isVSP": "false"},
+        serials_resp = {
+            "vsp_app_model_serials": [
+                {"pumpId": 5, "appId": 1, "appName": "Filtration"},
+                {"pumpId": 6, "appId": 1, "appName": "Filtration"},
+                {"pumpId": 7, "appId": 0, "appName": "Not Installed"},
             ]
         }
         speed_resp = {
@@ -1396,7 +1396,9 @@ class TestIaquaSystem:
         }
         with (
             patch.object(sut, "get_vsp_names", return_value=names_resp),
-            patch.object(sut, "get_master_device_list", return_value=mdl_resp),
+            patch.object(
+                sut, "get_vsp_appmodelserials", return_value=serials_resp
+            ),
             patch.object(sut, "get_vsp_speed", return_value=speed_resp),
         ):
             await sut._refresh_vsp_pumps()
@@ -1408,43 +1410,8 @@ class TestIaquaSystem:
         assert isinstance(pump5, IaquaVSPump)
         assert pump5.slot_id == 5
         assert pump5.data["slot_id"] == "5"  # DeviceData convention: str values
-        assert pump5.label == "Main Pump"  # from get_vsp_names, not master list
+        assert pump5.label == "Main Pump"
         assert pump5._speed_presets is not None
-        assert sut._vsp_discovered is True
-
-    async def test_refresh_vsp_pumps_falls_back_to_appmodelserials(
-        self,
-    ) -> None:
-        _, sut = _make_iaqua_system()
-        names_resp = {"vsp_names": [{"pumpId": 5, "pumpName": "Main Pump"}]}
-        mdl_resp = {
-            "deviceList": [{"id": 99, "name": "Other", "isVSP": "false"}]
-        }
-        serials_resp = {
-            "vsp_app_model_serials": [
-                {
-                    "pumpId": 5,
-                    "pumpSerial": "ABC",
-                    "modelName": "ePump",
-                    "modelType": 1,
-                    "appId": 1,
-                    "appName": "iAqualink",
-                }
-            ]
-        }
-        speed_resp: dict[str, list[Any]] = {"vsp_speedInfo": []}
-        with (
-            patch.object(sut, "get_vsp_names", return_value=names_resp),
-            patch.object(sut, "get_master_device_list", return_value=mdl_resp),
-            patch.object(
-                sut, "get_vsp_appmodelserials", return_value=serials_resp
-            ),
-            patch.object(sut, "get_vsp_speed", return_value=speed_resp),
-        ):
-            await sut._refresh_vsp_pumps()
-
-        assert "vsp_pump_5" in sut.devices
-        assert sut.devices["vsp_pump_5"].label == "Main Pump"
         assert sut._vsp_discovered is True
 
     async def test_refresh_vsp_pumps_skips_existing(self) -> None:
@@ -1454,12 +1421,12 @@ class TestIaquaSystem:
         )
         sut.devices["vsp_pump_5"] = existing
         names_resp = {"vsp_names": [{"pumpId": 5, "pumpName": "Main Pump"}]}
-        mdl_resp = {
-            "deviceList": [{"id": 5, "name": "ePump 1", "isVSP": "true"}]
-        }
+        serials_resp = {"vsp_app_model_serials": [{"pumpId": 5, "appId": 1}]}
         with (
             patch.object(sut, "get_vsp_names", return_value=names_resp),
-            patch.object(sut, "get_master_device_list", return_value=mdl_resp),
+            patch.object(
+                sut, "get_vsp_appmodelserials", return_value=serials_resp
+            ),
         ):
             await sut._refresh_vsp_pumps()
 
@@ -1469,9 +1436,7 @@ class TestIaquaSystem:
         _, sut = _make_iaqua_system()
         sut.data["isVSP"] = "true"
         names_resp = {"vsp_names": [{"pumpId": 5, "pumpName": "Main Pump"}]}
-        mdl_resp = {
-            "deviceList": [{"id": 5, "name": "ePump 1", "isVSP": "true"}]
-        }
+        serials_resp = {"vsp_app_model_serials": [{"pumpId": 5, "appId": 1}]}
         with (
             patch.object(
                 sut, "_send_home_screen_request", return_value=MagicMock()
@@ -1492,7 +1457,9 @@ class TestIaquaSystem:
             ),
             patch.object(sut, "_parse_onetouch_response"),
             patch.object(sut, "get_vsp_names", return_value=names_resp),
-            patch.object(sut, "get_master_device_list", return_value=mdl_resp),
+            patch.object(
+                sut, "get_vsp_appmodelserials", return_value=serials_resp
+            ),
             patch.object(
                 sut, "get_vsp_speed", return_value={"vsp_speedInfo": []}
             ),
@@ -1557,11 +1524,6 @@ class TestIaquaSystem:
                         {"pumpId": 5, "pumpName": "Main Pump"},
                     ]
                 },
-            ),
-            patch.object(
-                sut,
-                "get_master_device_list",
-                side_effect=AqualinkServiceException("400 Bad Request"),
             ),
             patch.object(
                 sut,
@@ -1641,8 +1603,10 @@ class TestIaquaSystem:
             ),
             patch.object(
                 sut,
-                "get_master_device_list",
-                return_value={"deviceList": [{"id": 5, "isVSP": "true"}]},
+                "get_vsp_appmodelserials",
+                return_value={
+                    "vsp_app_model_serials": [{"pumpId": 5, "appId": 1}]
+                },
             ),
             patch.object(
                 sut, "get_vsp_speed", return_value={"vsp_speedInfo": []}
@@ -1685,33 +1649,10 @@ class TestIaquaSystem:
         assert sut.status is SystemStatus.ONLINE
         assert sut._vsp_discovered is discovered
 
-    async def test_refresh_vsp_pumps_master_list_unauthorized_raises(
-        self,
-    ) -> None:
-        _, sut = _make_iaqua_system()
-        with (
-            patch.object(sut, "get_vsp_names", return_value={"vsp_names": []}),
-            patch.object(
-                sut,
-                "get_master_device_list",
-                side_effect=AqualinkServiceUnauthorizedException("401"),
-            ),
-            patch.object(sut, "get_vsp_appmodelserials") as get_serials,
-            pytest.raises(AqualinkServiceUnauthorizedException),
-        ):
-            await sut._refresh_vsp_pumps()
-
-        get_serials.assert_not_called()
-
     async def test_refresh_vsp_pumps_empty_discovery(self) -> None:
         _, sut = _make_iaqua_system()
         with (
             patch.object(sut, "get_vsp_names", return_value={"vsp_names": []}),
-            patch.object(
-                sut,
-                "get_master_device_list",
-                return_value={"deviceList": []},
-            ),
             patch.object(
                 sut,
                 "get_vsp_appmodelserials",
@@ -1722,27 +1663,6 @@ class TestIaquaSystem:
 
         assert not any(k.startswith("vsp_pump_") for k in sut.devices)
         assert sut._vsp_discovered is True
-
-    async def test_refresh_vsp_pumps_logs_warning_on_partial_page(
-        self, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        _, sut = _make_iaqua_system()
-        mdl_resp = {
-            "count": 1,
-            "totalCount": 2,
-            "deviceList": [{"id": 5, "name": "ePump 1", "isVSP": "true"}],
-        }
-        with (
-            patch.object(sut, "get_vsp_names", return_value={"vsp_names": []}),
-            patch.object(sut, "get_master_device_list", return_value=mdl_resp),
-            patch.object(
-                sut, "get_vsp_speed", return_value={"vsp_speedInfo": []}
-            ),
-            caplog.at_level(logging.WARNING, logger="iaqualink.systems.iaqua"),
-        ):
-            await sut._refresh_vsp_pumps()
-
-        assert "partial page" in caplog.text
 
     async def test_refresh_vsp_failure_does_not_disconnect_system(
         self,

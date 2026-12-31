@@ -10,7 +10,6 @@ from iaqualink.const import AQUALINK_API_KEY
 from iaqualink.exception import (
     AqualinkInvalidParameterException,
     AqualinkServiceException,
-    AqualinkServiceUnauthorizedException,
 )
 from iaqualink.system import AqualinkSystem, SystemStatus
 from iaqualink.systems.iaqua.device import (
@@ -704,7 +703,9 @@ class IaquaSystem(AqualinkSystem):
 
     async def get_master_device_list(self) -> Payload:
         r = await self._send_session_request(
-            IAQUA_COMMAND_GET_MASTER_DEVICE_LIST
+            IAQUA_COMMAND_GET_MASTER_DEVICE_LIST,
+            # Without listType the server answers 400 Bad Request.
+            {"listType": "1"},
         )
         data = r.json()
         LOGGER.debug("Master device list body: %s", redact_value(data))
@@ -755,54 +756,20 @@ class IaquaSystem(AqualinkSystem):
             for p in names_data.get("vsp_names", [])
         }
 
-        # Primary: master device list — per-device isVSP flag identifies slots
-        try:
-            mdl_data = await self.get_master_device_list()
-        except AqualinkServiceUnauthorizedException:
-            raise
-        except AqualinkServiceException:
-            # Some systems answer this command with 400 Bad Request.
-            LOGGER.debug(
-                "get_master_device_list failed for serial=%s; falling back "
-                "to get_vsp_appmodelserials",
-                mask_serial(self.serial),
-            )
-            mdl_data = {}
-        count, total_count = mdl_data.get("count"), mdl_data.get("totalCount")
-        if (
-            isinstance(count, int)
-            and isinstance(total_count, int)
-            and count < total_count
-        ):
-            LOGGER.warning(
-                "get_master_device_list returned a partial page (count=%d "
-                "totalCount=%d) for serial=%s; VSP pumps beyond page 1 may "
-                "be missed",
-                count,
-                total_count,
-                mask_serial(self.serial),
-            )
-        vsp_slots: list[tuple[int, str]] = [
-            (int(d["id"]), str(d.get("name", "")))
-            for d in mdl_data.get("deviceList", [])
-            if d.get("isVSP") == "true"
+        # Not get_master_device_list: its ids are not pump slots.
+        serials_data = await self.get_vsp_appmodelserials()
+        vsp_slots = [
+            int(p["pumpId"])
+            for p in serials_data.get("vsp_app_model_serials", [])
+            # Every slot is listed; appId 0 means "Not Installed".
+            if p.get("appId") != 0
         ]
 
-        # Fallback: appmodelserials when master list yields no VSP devices
-        if not vsp_slots:
-            serials_data = await self.get_vsp_appmodelserials()
-            vsp_slots = [
-                (int(p["pumpId"]), "")
-                for p in serials_data.get("vsp_app_model_serials", [])
-                # Every slot is listed; appId 0 means "Not Installed".
-                if p.get("appId") != 0
-            ]
-
-        for pump_id, mdl_name in vsp_slots:
+        for pump_id in vsp_slots:
             device_name = f"vsp_pump_{pump_id}"
             if device_name in self.devices:
                 continue
-            label = name_map.get(pump_id, mdl_name or f"VSP Pump {pump_id}")
+            label = name_map.get(pump_id, f"VSP Pump {pump_id}")
             data: Payload = {
                 "name": device_name,
                 "state": "0",

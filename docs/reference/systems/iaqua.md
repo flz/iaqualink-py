@@ -561,34 +561,7 @@ All VSP commands use the same session endpoint (`https://p-api.iaqualink.net/v2/
 
 **Step 1 — Check `isVSP` flag.** The iAquaLink system-level data (returned by `AqualinkClient.get_systems()`) may include an `isVSP` field. If `isVSP == "true"`, at least one VSP pump is paired and the discovery commands below should be called. The field can also be absent on a system that has a VSP (observed with a Jandy VS FloPro, which the API reports as "Jandy ePump"), so absence does not rule one out.
 
-**Step 2 — Enumerate pumps** using `get_master_device_list`:
-
-| Param | Value |
-|---|---|
-| `command` | `get_master_device_list` |
-| `actionID` | `"command"` |
-| `serial` | iAquaLink serial |
-| `sessionID` | `session_id` from login |
-
-**Response** — JSON object:
-
-| Field | Type | Description |
-|---|---|---|
-| `response` | string | `"success"` or error string |
-| `is_error` | boolean | Error flag |
-| `count` | integer | Devices in this page |
-| `totalCount` | integer | Total paired devices |
-| `listType` | integer | List type discriminator |
-| `pageNum` | integer | Page number |
-| `deviceList` | array | Per-device objects (see below) |
-
-**Device object fields:**
-
-| Field | Type | Description |
-|---|---|---|
-| `id` | integer | Device identifier |
-| `name` | string | Display name |
-| `isVSP` | string | `"true"` if pump is variable-speed capable, `"false"` or absent otherwise |
+**Step 2 — Enumerate pumps** using [`get_vsp_appmodelserials`](#get_vsp_appmodelserials). It lists every slot; `appId` `0` means "Not Installed". `pumpId` is the slot ID that the speed commands take.
 
 ---
 
@@ -926,6 +899,10 @@ Add, edit, or delete an iQ20 schedule.
 
 Get the list of devices connected to the iQ20.
 
+| Extra param | Value |
+|---|---|
+| `listType` | `1` for all devices. `0` has been seen to return only devices with a schedule. Without it the server answers `400 Bad Request`. |
+
 **Response fields:**
 
 | Field | Type | Description |
@@ -944,9 +921,9 @@ Each `deviceList` element:
 
 | Field | Type | Description |
 |---|---|---|
-| `id` | integer | Device slot identifier |
+| `id` | integer | Device identifier; not the VSP slot ID (`pumpId`) |
 | `name` | string | Device name |
-| `isVSP` | string | Whether this device is a VSP |
+| `isVSP` | string | `"yes"` if this device is a VSP, `"no"` otherwise |
 
 ---
 
