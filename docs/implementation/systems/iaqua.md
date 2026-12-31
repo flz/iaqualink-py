@@ -269,6 +269,13 @@ Variable-speed pump support is an optional subsystem within `IaquaSystem`. It is
 | `preset_mode` | Raises same exception under the same condition; otherwise returns `None` if no preset has `enabled == "true"` |
 | `supports_percentage` | `False` — arbitrary-RPM write not yet confirmed for iaqua VSP |
 
+Two read-only properties expose the RPM settings from `get_vsp_speedauxinfo`. They are configured values, not a measured speed:
+
+| Property | Value |
+|---|---|
+| `rpm` | `speedvalue` of the active preset; `0` when no preset is active (pump off); `None` when presets are not loaded or the active preset has no `speedvalue` |
+| `preset_rpms` | Preset name → `speedvalue`; empty until presets are loaded |
+
 ### Slot ID
 
 Each VSP pump is identified by a `slot_id` (integer). This is stored in `device.data["slot_id"]` and read via `IaquaVSPump.slot_id`. It is set during discovery and passed to all speed commands.

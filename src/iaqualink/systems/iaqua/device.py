@@ -194,6 +194,30 @@ class IaquaVSPump(IaquaDevice, AqualinkFan):
                 return str(p["speedName"])
         return None
 
+    @property
+    def preset_rpms(self) -> dict[str, int]:
+        """RPM setting of each speed preset, by preset name."""
+        return {
+            str(p["speedName"]): int(p["speedvalue"])
+            for p in self._speed_presets or []
+            if p.get("speedvalue") is not None
+        }
+
+    @property
+    def rpm(self) -> int | None:
+        """RPM setting of the active preset, not a measured speed.
+
+        Returns:
+            0 when the pump is off, None when the setting is unknown.
+        """
+        if not self._speed_presets:
+            return None
+        for p in self._speed_presets:
+            if p.get("enabled") == "true":
+                rpm = p.get("speedvalue")
+                return int(rpm) if rpm is not None else None
+        return 0
+
     async def _set_preset_mode(self, preset_mode: str) -> None:
         # supports_presets gates this in the base class's set_preset_mode().
         assert self._speed_presets is not None

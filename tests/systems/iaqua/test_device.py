@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from typing import Any
 from unittest.mock import patch
 
 import httpx
@@ -1017,6 +1018,36 @@ class TestIaquaVSPump:
             },
         ]
         assert sut.preset_mode is None
+
+    def test_preset_rpms(self) -> None:
+        _, sut = _make_pump()
+        assert sut.preset_rpms == {}
+        sut._speed_presets = [
+            {"speedName": "LO", "speedvalue": 1800, "enabled": "true"},
+            {"speedName": "HI", "speedvalue": 3450, "enabled": "false"},
+            {"speedName": "MED", "enabled": "false"},
+        ]
+        assert sut.preset_rpms == {"LO": 1800, "HI": 3450}
+
+    @pytest.mark.parametrize(
+        ("presets", "expected"),
+        [
+            (None, None),
+            ([], None),
+            (
+                [{"speedName": "LO", "speedvalue": 1800, "enabled": "true"}],
+                1800,
+            ),
+            ([{"speedName": "LO", "speedvalue": 1800, "enabled": "false"}], 0),
+            ([{"speedName": "LO", "enabled": "true"}], None),
+        ],
+    )
+    def test_rpm(
+        self, presets: list[dict[str, Any]] | None, expected: int | None
+    ) -> None:
+        _, sut = _make_pump()
+        sut._speed_presets = presets
+        assert sut.rpm == expected
 
     async def test_set_preset_mode_raises_before_fetch(self) -> None:
         _, sut = _make_pump()
